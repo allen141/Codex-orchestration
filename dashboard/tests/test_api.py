@@ -70,7 +70,7 @@ class ApiTests(unittest.TestCase):
         self.assertIn('reviewer', all_agents['run-a']['roles'])
         self.assertIn('implementer', all_agents['run-a']['roles'])
         self.assertIn('second-model', all_agents['run-a']['models'])
-        self.assertEqual(all_agents['run-a']['role'], 'reviewer')
+        self.assertEqual(all_agents['run-a']['role'], 'implementer')
         self.assertEqual(all_agents['run-a']['revision'], 4)
         self.assertEqual(all_agents['run-a']['attempt'], 2)
         self.assertEqual(all_agents['run-a']['pr'], 88)

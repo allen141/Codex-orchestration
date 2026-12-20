@@ -249,7 +249,7 @@ def overview(project: Optional[str] = None, feature: Optional[str] = None, issue
     queue = [x for x in history_rows if x["kind"] in ("queue", "queued")]
     queue.sort(key=lambda x: (x.get("at") or "", x.get("id") or ""))
     signals = {}
-    aliases = {"blockers": ("blocked", "blocker", "hold_start", "hold_started", "hold_end", "hold_ended"),
+    aliases = {"blockers": ("blocked", "blocker"),
                "decisions": ("decision",), "review": ("review", "independent_review"),
                "ci": ("ci",), "deployment": ("deployment", "deploy", "post_merge", "post_merge_verification")}
     for name, kinds in aliases.items():
