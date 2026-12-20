@@ -19,7 +19,9 @@ def event_kind(data):
     if value in ("hold_start", "hold_started", "hold_end", "hold_ended",
                  "launch_requested", "launch_confirmed", "launch_failed", "retry",
                  "queued", "started", "completed", "failed", "verified", "capacity",
-                 "dispatch", "review", "merge", "ci", "post_merge", "blocked"):
+                 "dispatch", "review", "merge", "ci", "post_merge", "blocked", "queue",
+                 "implementation", "test", "independent_review", "post_merge_verification",
+                 "blocker", "capacity"):
         return value
     return "observation"
 
@@ -62,7 +64,7 @@ def samples(data, at):
 
 def holds(data, kind, project, issue):
     result = []
-    actor = identifier(data.get("actor"))
+    actor = identifier(data.get("actor_id") or data.get("actor"))
     for name in ("dispatch", "merge"):
         key = name + "_hold"
         active = flag(data.get(key))
@@ -89,7 +91,7 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
     run = first(data, identifier, "run_id", "agent_run_id")
     # Coordinator logs can contain both the observer session and a child thread.
     session = first(data, identifier, "worker_session_id", "thread_id", "session_id")
-    launcher = tag(data.get("launcher_type"))
+    launcher = tag(data.get("launcher_type") or data.get("actor_type"))
     observer = identifier(data.get("session_id"))
     defaults = obj(data.get("defaults"))
     row = dict(
@@ -107,7 +109,7 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
         effort=first(data, tag, "reasoning_effort", "effort"),
         previous=tag(data.get("from")), state=first(data, tag, "state", "to", "status"),
         launcher_type=launcher if launcher in ("developer", "agent", "coordinator") else None,
-        launcher_id=identifier(data.get("launcher_id")),
+        launcher_id=identifier(data.get("launcher_id") or data.get("actor_id")),
         parent_run_id=identifier(data.get("parent_run_id")),
         launched_at=first(data, timestamp, "launched_at", "launch_time", "started_at"),
         retry_of=first(data, identifier, "retry_of", "retry_of_run_id", "retry_origin"),
@@ -148,6 +150,7 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
         """, row)
         if session:
             db.execute("INSERT OR IGNORE INTO run_sessions VALUES(?,?)", (run, session))
+            refresh_usage(db, session)
     if session:
         db.execute("""
             INSERT INTO sessions VALUES(:session,:channel,:parent_session,:created,:at)
@@ -159,7 +162,33 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
                                    THEN excluded.last_activity ELSE last_activity END
         """, dict(row, created=timestamp(data.get("created_at")) or
                   (at if kind == "session_meta" else None)))
+        if kind == "token_count":
+            refresh_usage(db, session)
     return row
+
+
+def refresh_usage(db, session):
+    """Rebuild one session's deltas in event-time order, safe for replay/late records."""
+    rows = db.execute("SELECT id,tokens FROM events WHERE session=? AND kind='token_count' "
+                      "AND at IS NOT NULL ORDER BY at,rowid", (session,)).fetchall()
+    previous = None
+    mapping = db.execute("SELECT run_id FROM run_sessions WHERE session=?", (session,)).fetchall()
+    run_id = mapping[0][0] if len(mapping) == 1 else None
+    for event, total in rows:
+        if total is None:
+            delta, measurement = None, "unavailable"
+        elif previous is None:
+            delta, measurement = total, "estimate"
+            previous = total
+        elif total < previous:
+            # Counter reset: the new cumulative value begins a fresh segment.
+            delta, measurement, previous = total, "estimate", total
+        else:
+            delta, measurement, previous = total - previous, "estimate", total
+        db.execute("INSERT INTO agent_usage VALUES(?,?,?,?,?,?) "
+                   "ON CONFLICT(event,session) DO UPDATE SET run_id=excluded.run_id, "
+                   "tokens=excluded.tokens,measurement=excluded.measurement,source_event=excluded.source_event",
+                   (event, session, run_id, delta, measurement, event))
 
 
 def orchestration(db, source, origin, data, fallback=None):
