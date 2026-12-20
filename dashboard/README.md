@@ -144,3 +144,127 @@ SELECT session, turn_id, elapsed_seconds, elapsed_status FROM task_elapsed;
 SELECT session, kind, at, tokens FROM events WHERE kind='token_count';
 SELECT window, sampled_at, used, resets_at FROM capacity ORDER BY sampled_at;
 ```
+
+## D03 service
+
+Build with `docker compose build` and run `docker compose up -d`. Set
+`DASHBOARD_BIND` to a private Unraid LAN address, `STATE_PATH` and
+`ARTIFACTS_PATH` to the narrowly scoped input directories, and
+`DASHBOARD_DB_DIR` to a directory on cache/SSD. The two input mounts are
+read-only. Do not mount a home directory, Docker socket or worker credentials.
+Provision a fine-grained GitHub token limited to repository metadata read for
+only the selected repositories, as `GITHUB_TOKEN`; set `GITHUB_REPOS` to a
+comma-separated allowlist. Do not put the token in source control. The API
+binds without login, so firewall the selected LAN interface and restrict
+network access at Unraid. No database backup integration is configured.
+
+The service polls local sources and GitHub immediately at startup and every
+five minutes. `GET /api/refresh` reports activity; `POST /api/refresh` requests
+collection only and coalesces concurrent requests. `/health` is suitable for
+the container health check. `docker compose stop` sends SIGTERM and Uvicorn
+waits up to ten seconds for graceful shutdown. SQLite is opened read-only by
+API queries; only the collector writes it. Collection errors expose source
+class and exception type, never credentials or response bodies. Refresh status
+is in process memory and resets on restart; source checkpoints and data remain
+in SQLite on the SSD.
+
+### Protected-main release
+
+The repository workflow runs tests and Compose config on PRs, then publishes an
+immutable SHA-tagged image to GHCR after a successful push to protected `main`.
+It has no host credentials, self-hosted PR runner, or deployment access. A
+host-side deployment mechanism must pull the exact image SHA, replace the
+service, poll `/health`, and restore the previous image tag on failure; keep
+that mechanism on Unraid with pull-only GHCR credentials and report its job
+result through an operator-visible deployment record. This repository does not
+have authorized Unraid credentials or a narrowly scoped host deploy endpoint,
+so automatic deploy and rollback are not enabled by this increment.
+
+No real host was available for resource measurement. The service has one
+Uvicorn worker, a single 300-second collector schedule and bounded query output;
+measure idle RSS and CPU on the target Unraid host before rollout. The target
+remains below 256 MB RAM. Roll back by restoring the previously running image
+SHA with Compose and check `/health`; keep the same SSD data directory.
+
+### Sanitized source projection and host updater
+
+Do not mount `/mnt/user/codex-storage/state`, artifact trees, or either Codex
+home into the dashboard container. Run `deploy/project-loop.sh` as a trusted
+host account with read access to the configured D01 inputs. Its root-owned JSON
+configuration is passed to `project_sources.py` and names the state and
+artifact paths plus both `home` and `docker_home` sources for every configured
+Codex home, and GitHub snapshot inputs when present. The existing D01 collector
+keeps its structured allowlist: no transcripts, prompts, tool outputs,
+credentials or path text enter the projection. The bridge retains a private
+checkpoint SQLite file and publishes a sanitized SQLite snapshot every
+20 seconds. Errors leave the previous snapshot intact. Bind only the dedicated
+projection directory read-only at `/projection`; never bind any original input
+tree. Make the published snapshot readable by UID 10001 and keep the checkpoint
+private to the host projector.
+
+The projector config must include `database` (the published file path),
+`state`, `artifacts`, and arrays `home`, `docker_home`, and `github`. Protect
+its location and source access with host permissions. Set `SOURCE_DB_DIR` to
+the directory containing the published `history.sqlite`. Set
+`DASHBOARD_DB_DIR` to a pre-created directory writable by UID 10001. Set
+`DASHBOARD_BIND` to the chosen private `br0` address and `DASHBOARD_PORT` to a
+free host port; there are intentionally no guessed network defaults.
+
+Install `deploy/update.sh` as a separate host service with a read-only GitHub
+Actions metadata token file, GHCR pull credentials, the operator Compose
+project and a private health URL. It selects the newest successful Dashboard
+workflow run for a push to `main`, deploys the SHA image by digest, checks
+health, and attempts to restore the prior image if deployment or health fails.
+`DRY_RUN=1` prints the verified candidate without changing containers. This
+host automation is code only; installation and live verification remain with
+the rollout owner.
+
+### Synthetic end-to-end operator check
+
+Use disposable fixture directories and a private loopback bind in a test
+project. Run the projector with a fixture JSON config, then start the service
+with Compose and confirm `GET /health` becomes `200`, `GET /api/refresh`
+reports the local/GitHub timestamps, and `POST /api/refresh` queues only the
+two collection jobs. Stop with `docker compose stop dashboard`; the container
+receives SIGTERM and Uvicorn performs graceful shutdown. For updater checks,
+run `python -B -m unittest tests.test_deploy` from `dashboard/`; the tests mock
+GitHub, Compose and health responses and cover digest selection, successful
+health, rollback and first-deployment failure without starting a host service.
+
+### Unraid startup, polling and shutdown
+
+Unraid uses the boot-time `/boot/config/go` hook and cron, not systemd. Copy
+`deploy/` to a persistent path such as
+`/mnt/user/codex-storage/projects/codex-orchestrator/dashboard/deploy`, create
+`/boot/config/codex-dashboard.env` with mode `0600`, and set its projector,
+projection, Compose and updater variables. Give the projector account explicit
+read ACLs to the D01 sources and write access to the projection directory.
+Give the deploy account Docker host access and narrowly scoped read-only GitHub
+Actions artifact and GHCR package access. Never grant the dashboard container
+host Docker access.
+
+Add these lines to `/boot/config/go` (adjust `DEPLOY` to the persistent path):
+
+```sh
+DEPLOY=/mnt/user/codex-storage/projects/codex-orchestrator/dashboard/deploy
+CODEX_DASHBOARD_CONFIG=/boot/config/codex-dashboard.env "$DEPLOY/unraid-dashboard.sh" start
+( crontab -l 2>/dev/null | grep -v 'unraid-dashboard.sh update-once' || true
+  echo "*/5 * * * * CODEX_DASHBOARD_CONFIG=/boot/config/codex-dashboard.env $DEPLOY/unraid-dashboard.sh update-once" ) | crontab -
+```
+
+The Compose container uses `restart: unless-stopped` for boot recovery. The
+runner starts the sanitized projector once, keeps its 20-second retry loop
+alive, and the cron entry polls protected-main releases every five minutes.
+Use the Unraid User Scripts plugin’s **At Stopping of Array** hook to run
+`CODEX_DASHBOARD_CONFIG=/boot/config/codex-dashboard.env $DEPLOY/unraid-dashboard.sh stop`.
+The `start` and `stop` commands are idempotent; stop sends TERM, waits for the
+projector loop, then removes its PID file. `status` reports runner state and
+`update-once` supports manual recovery. A transient projector error is logged
+and retried; the prior projection remains available. The updater’s synthetic
+tests cover release rollback and first-deploy cleanup.
+
+Synthetic runner verification is `python -B -m unittest tests.test_unraid_runner`
+from `dashboard/`; it checks repeat start, recovery after a projector failure,
+update hook invocation, clean stop and no post-stop polling. The host hook and
+Unraid plugin configuration are examples only and were not installed on a
+production host.

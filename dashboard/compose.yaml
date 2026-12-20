@@ -1,0 +1,38 @@
+services:
+  dashboard:
+    build: .
+    image: ${DASHBOARD_IMAGE:-ghcr.io/allen141/codex-dashboard:local}
+    container_name: codex-dashboard
+    restart: unless-stopped
+    ports:
+      - "${DASHBOARD_BIND:?set private br0 address}:${DASHBOARD_PORT:?set unused host port}:8080"
+    environment:
+      DASHBOARD_DB: /data/history.sqlite
+      DASHBOARD_SOURCE_DB: /projection/history.sqlite
+      GITHUB_REPOS: ${GITHUB_REPOS:-}
+      GITHUB_TOKEN_FILE: /run/secrets/github_token
+    secrets:
+      - source: github_token
+        target: github_token
+    volumes:
+      - type: bind
+        source: ${SOURCE_DB_DIR:?set sanitized projection directory}
+        target: /projection
+        read_only: true
+      - type: bind
+        source: ${DASHBOARD_DB_DIR:-/mnt/cache/appdata/codex-dashboard}
+        target: /data
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=2)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+secrets:
+  github_token:
+    file: ${GITHUB_TOKEN_FILE:-/dev/null}

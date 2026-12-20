@@ -34,21 +34,55 @@ jobs:
           fi
           cd dashboard
           test -s tests/test_import.py
+          test -s tests/test_api.py
           if [[ -f requirements.txt ]]; then
             python -m pip install -r requirements.txt
           fi
           python -m unittest discover -s tests -v
+          export DASHBOARD_BIND=127.0.0.1 DASHBOARD_PORT=18080 SOURCE_DB_DIR=/tmp/projection DASHBOARD_DB_DIR=/tmp/dashboard-db GITHUB_TOKEN_FILE=/dev/null
           if [[ -f compose.yaml || -f compose.yml || -f docker-compose.yml || -f docker-compose.yaml ]]; then
             docker compose config --quiet
           fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: hashFiles('dashboard/package.json') != ''
+        if: hashFiles('dashboard/ui/package.json') != ''
         with:
           node-version: '22'
           package-manager-cache: false
       - name: Run the dashboard UI tests
-        if: hashFiles('dashboard/package.json') != ''
-        working-directory: dashboard
+        if: hashFiles('dashboard/ui/package.json') != ''
+        working-directory: dashboard/ui
         run: |
           npm ci
           npm test
+          npm run build
+
+  dashboard-image:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: dashboard-tests
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435
+      - uses: docker/login-action@184bdaa0721073962dff0199f1fb9940f07167d1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: image
+        uses: docker/build-push-action@ca877d9245402d1537745e0e356eab47c3520991
+        with:
+          context: dashboard
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/codex-dashboard:${{ github.sha }}
+      - name: Record immutable release digest
+        run: printf '%s\n' '${{ steps.image.outputs.digest }}' > dashboard-image-digest.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dashboard-image-digest
+          path: dashboard-image-digest.txt
+          retention-days: 90
