@@ -4,6 +4,15 @@ The developer approved revision 3 of D01–D07. Release each issue with `ready` 
 
 Use synthetic test fixtures and validate the integrated dashboard with real Unraid and GitHub data. Run the verification commands from `dashboard/`.
 
+## Developer verification for dashboard UI changes
+
+Apply these checks to the views covered by the assigned issue. Keep the approved revision and linked issue as the scope of work.
+
+- Before editing, confirm the CI toolchain (Python 3.12, Node 22 and npm), a working browser and a runnable fixture environment. Install Python dependencies from `requirements.txt` in an isolated environment and run `npm ci` in `ui/`.
+- Supply the original mockup with the assignment and record its location. Compare the implemented views with it for layout, typography, spacing, navigation, status colors and information hierarchy. If the reference is missing, record the gap and request it before claiming fidelity. Continue functional verification.
+- From `dashboard/` run `python -m unittest discover -s tests -v`. From `dashboard/ui/` run `npm test`, the issue-specific UI command and `npm run build`. Exercise the built UI against representative API responses including missing fields, zero values and unassigned sessions where applicable.
+- Capture desktop and phone screenshots of each changed view using synthetic data. Verify keyboard access, readable content without clipping, preserved selection during refresh, and populated, empty, stale and disconnected states. Correct discrepancies and attach the final evidence to the candidate record with its commit.
+
 ## D01 · [Preserve issue and agent history in SQLite](https://github.com/allen141/Codex-orchestration/issues/1)
 
 No dependencies.
