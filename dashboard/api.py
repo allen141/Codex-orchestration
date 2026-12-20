@@ -12,6 +12,7 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from history.attribution import ATTRIBUTION_CONFLICT, reconcile_run_sessions
 
 DB = os.getenv("DASHBOARD_DB", "/data/history.sqlite")
 STATE = os.getenv("DASHBOARD_STATE", "/inputs/state")
@@ -50,21 +51,64 @@ def merge_projection(db, source_path):
     db.execute("ATTACH DATABASE ? AS projection", (source_uri,))
     try:
         with db:
-            columns = lambda table: [r[1] for r in db.execute("PRAGMA table_info(" + table + ")")]
-            for table in ("sources", "events", "agent_runs", "sessions", "work", "evidence", "capacity", "agent_usage", "holds", "github", "run_sessions"):
-                cols = columns(table)
-                names = ",".join('"'+c+'"' for c in cols)
-                keys = {"sources": ["source"], "events": ["id"], "agent_runs": ["run_id"], "sessions": ["session"], "work": ["event","project","kind","value"], "evidence": ["event","source"], "capacity": ["event","window"], "agent_usage": ["event","session"], "holds": ["event","kind","project","issue"], "github": ["project","kind","number"], "run_sessions": ["run_id","session"]}[table]
-                mutable = {"sources", "events", "agent_runs", "sessions", "agent_usage", "github"}
+            target_columns = lambda table: [r[0] for r in db.execute("SELECT name FROM pragma_table_info(?, 'main')", (table,))]
+            source_columns = lambda table: [r[0] for r in db.execute("SELECT name FROM pragma_table_info(?, 'projection')", (table,))]
+            keys_by_table = {"sources": ["source"], "events": ["id"], "agent_runs": ["run_id"], "sessions": ["session"],
+                "work": ["event", "project", "kind", "value"], "evidence": ["event", "source"],
+                "capacity": ["event", "window"], "agent_usage": ["event", "session"],
+                "holds": ["event", "kind", "project", "issue"], "github": ["project", "kind", "number"],
+                "event_session_attribution": ["event"], "run_sessions": ["run_id", "session"]}
+            mutable = {"sources", "events", "agent_runs", "sessions", "agent_usage", "github"}
+            source_tables = {r[0] for r in db.execute("SELECT name FROM projection.sqlite_master WHERE type='table'")}
+            for table, keys in keys_by_table.items():
+                if table not in source_tables: continue
+                target = target_columns(table)
+                source = set(source_columns(table))
+                if not target or not set(keys).issubset(source):
+                    continue
+                names = ",".join('"'+c+'"' for c in target)
+                values = ",".join('"'+c+'"' if c in source else "NULL" for c in target)
+                if table == "event_session_attribution":
+                    db.execute("INSERT INTO main."+table+" ("+names+") SELECT "+values+
+                               " FROM projection."+table+" WHERE 1 " + ATTRIBUTION_CONFLICT)
+                    continue
                 if table not in mutable:
-                    sql = "INSERT OR IGNORE INTO main."+table+" ("+names+") SELECT "+names+" FROM projection."+table
-                else:
-                    updates = ",".join('"'+c+'"=excluded."'+c+'"' for c in cols if c not in keys)
-                    predicate = ""
-                    if table == "sources": predicate = " WHERE excluded.checked >= main.sources.checked"
-                    elif table == "github": predicate = " WHERE excluded.updated_at IS NOT NULL AND (main.github.updated_at IS NULL OR excluded.updated_at >= main.github.updated_at)"
-                    sql = "INSERT INTO main."+table+" ("+names+") SELECT "+names+" FROM projection."+table+" WHERE 1 ON CONFLICT ("+",".join('"'+k+'"' for k in keys)+") DO UPDATE SET "+updates+predicate
-                db.execute(sql)
+                    db.execute("INSERT OR IGNORE INTO main."+table+" ("+names+") SELECT "+values+" FROM projection."+table)
+                    continue
+                updates = []
+                for column in target:
+                    if column in keys: continue
+                    if table in ("events", "github") and column == "branch":
+                        continue
+                    else:
+                        updates.append('"'+column+'"=excluded."'+column+'"')
+                predicate = ""
+                if table == "sources": predicate = " WHERE excluded.checked >= main.sources.checked"
+                elif table == "github": predicate = " WHERE excluded.updated_at IS NOT NULL AND (main.github.updated_at IS NULL OR excluded.updated_at >= main.github.updated_at)"
+                elif table == "agent_runs":
+                    updates = ['"'+c+'"=coalesce(main.agent_runs."'+c+'",excluded."'+c+'")'
+                               for c in target if c not in keys]
+                elif table == "sessions":
+                    updates = [
+                        '"channel"=coalesce(main.sessions."channel",excluded."channel")',
+                        '"parent_session"=coalesce(main.sessions."parent_session",excluded."parent_session")',
+                        '"created_at"=coalesce(main.sessions."created_at",excluded."created_at")',
+                        '"last_activity"=CASE WHEN main.sessions."last_activity" IS NULL OR '
+                        'excluded."last_activity" > main.sessions."last_activity" '
+                        'THEN excluded."last_activity" ELSE main.sessions."last_activity" END',
+                    ]
+                filter_null_sessions = " AND session IS NOT NULL" if table == "sessions" else ""
+                db.execute("INSERT INTO main."+table+" ("+names+") SELECT "+values+" FROM projection."+table+
+                           " WHERE 1"+filter_null_sessions+" ON CONFLICT ("+",".join('"'+k+'"' for k in keys)+") DO UPDATE SET "+",".join(updates)+predicate)
+                if table in ("events", "github") and "branch" in target and "branch" in source:
+                    match = " AND ".join('src."'+k+'"=main."'+table+'"."'+k+'"' for k in keys)
+                    branch_guard = " AND src.\"branch\" IS NOT NULL"
+                    if table == "github":
+                        branch_guard += " AND src.\"updated_at\" IS NOT NULL AND (main.github.updated_at IS NULL OR src.\"updated_at\">=main.github.updated_at)"
+                    db.execute("UPDATE main."+table+" SET branch=(SELECT src.\"branch\" FROM projection."+table+" src WHERE "+match+") WHERE EXISTS (SELECT 1 FROM projection."+table+" src WHERE "+match+branch_guard+")")
+            # Membership is derived from the combined evidence. An older
+            # projector may still publish stale links and usage assignments.
+            reconcile_run_sessions(db)
         db.execute("DETACH DATABASE projection")
     except Exception:
         if db.in_transaction: db.rollback()
@@ -206,7 +250,9 @@ def refresh_now():
 
 @app.get("/api/state")
 def state(project: Optional[str] = None, feature: Optional[str] = None, issue: Optional[int] = None):
-    rows = query("SELECT project,issue,revision,pr,sha,state,at,run_id,attempt,role,model,session FROM job_state")
+    rows = query("""SELECT j.project,j.issue,j.revision,j.pr,j.sha,j.state,j.at,j.run_id,j.attempt,j.role,j.model,
+                           CASE WHEN j.run_id IS NULL THEN j.session ELSE r.session END AS session
+                    FROM job_state j LEFT JOIN event_run_sessions r ON r.event=j.id""")
     if feature:
         scoped = {(x["project"],x["issue"]) for x in query("SELECT DISTINCT e.project,e.issue FROM work w JOIN events e ON e.id=w.event WHERE w.kind='feature' AND w.value=?", (feature,))}
         rows = [r for r in rows if (r["project"],r["issue"]) in scoped]
@@ -214,7 +260,10 @@ def state(project: Optional[str] = None, feature: Optional[str] = None, issue: O
 
 @app.get("/api/history")
 def history(project: Optional[str] = None, issue: Optional[int] = None, feature: Optional[str] = None, limit: int = 500):
-    sql = "SELECT DISTINCT e.id,e.kind,e.at,e.origin,e.project,e.issue,e.revision,e.pr,e.sha,e.session,e.run_id,e.attempt,e.role,e.state FROM events e"
+    sql = """SELECT DISTINCT e.id,e.kind,e.at,e.origin,e.project,e.issue,e.revision,e.pr,e.sha,
+               CASE WHEN e.run_id IS NULL THEN e.session ELSE r.session END AS session,
+               e.run_id,e.attempt,e.role,e.state,e.queue_position
+               FROM events e LEFT JOIN event_run_sessions r ON r.event=e.id"""
     args = []
     if feature:
         sql += " JOIN work w ON w.event=e.id AND w.kind='feature' AND w.value=?"
@@ -277,33 +326,169 @@ def freshness(kind: Optional[str] = None):
     rows = query("SELECT kind,checked,succeeded,error FROM sources WHERE (? IS NULL OR kind=?) ORDER BY checked DESC", (kind,kind))
     return [{**x,"age_seconds": max(0,int((datetime.now(timezone.utc)-datetime.fromisoformat(x["checked"].replace('Z','+00:00'))).total_seconds())) if x["checked"] else None, "stale": not x["checked"] or (datetime.now(timezone.utc)-datetime.fromisoformat(x["checked"].replace('Z','+00:00'))).total_seconds()>300} for x in rows]
 
+@app.get("/api/overview")
+def overview(project: Optional[str] = None, feature: Optional[str] = None, issue: Optional[int] = None):
+    if feature and not project: raise HTTPException(status_code=422, detail="feature scope requires project")
+    history_rows = history(project=project, feature=feature, issue=issue, limit=1000)
+    queue_snapshots = [x for x in history_rows if x["kind"] == "queue_snapshot"]
+    if not queue_snapshots and project:
+        queue_snapshots = query("SELECT at FROM events WHERE kind='queue_snapshot' AND project=? ORDER BY at DESC LIMIT 1", (project,))
+    queue_observed_at = queue_snapshots[0].get("at") if queue_snapshots else None
+    queue = [x for x in history_rows if x["kind"] == "queue" and (not queue_observed_at or (x.get("at") or "") >= queue_observed_at)]
+    newest = {}
+    for item in queue:
+        key = (item.get("project"), item.get("issue"), item.get("run_id"))
+        if key not in newest or (item.get("at") or "") >= (newest[key].get("at") or ""): newest[key] = item
+    queue = list(newest.values())
+    queue.sort(key=lambda x: (x.get("queue_position") is None, x.get("queue_position") or 0, x.get("at") or "", x.get("id") or ""))
+    signals = {}
+    aliases = {"blockers": ("blocked", "blocker"), "decisions": ("decision",),
+               "review": ("review", "independent_review", "review_completed"),
+               "ci": ("ci",), "deployment": ("deployment", "deploy", "post_merge", "post_merge_verification", "post_merge_verified"),
+               "worker": ("worker", "worker_completed")}
+    for name, kinds in aliases.items():
+        found = [x for x in history_rows if x["kind"] in kinds]
+        signals[name] = found[0] if found else None
+    all_github = query("SELECT project,kind,number,state,updated_at,milestone,parent,sha,conclusion,draft,branch FROM github WHERE (? IS NULL OR project=?) ORDER BY updated_at DESC LIMIT 1000", (project, project))
+    gh = all_github
+    if feature:
+        pairs = query("SELECT DISTINCT issue.project,issue.value FROM run_work feature JOIN run_work issue ON issue.run_id=feature.run_id WHERE feature.project=? AND feature.kind='feature' AND feature.value=? AND issue.kind='issue'", (project, feature))
+        allowed_issues = {(row["project"], int(row["value"])) for row in pairs if row["value"].isdigit()}
+        gh = [x for x in gh if x["kind"] == "issues" and (x["project"], x["number"]) in allowed_issues]
+    elif issue is not None:
+        allowed_issues = {(x["project"], x["issue"]) for x in history_rows if x.get("project") and x.get("issue") is not None}
+        if project and any(x["kind"] == "issues" and x["number"] == issue for x in all_github):
+            allowed_issues.add((project, issue))
+        gh = [x for x in gh if x["kind"] == "issues" and (x["project"], x["number"]) in allowed_issues]
+    if feature or issue is not None:
+        issue_rows = [x for x in gh if x["kind"] == "issues"]
+        milestone_links = {(x["project"], x["milestone"]) for x in issue_rows if x.get("milestone") is not None}
+        milestone_rows = [x for x in all_github if x["kind"] == "milestones" and (x["project"], x["number"]) in milestone_links]
+        links = {(x["project"], x["pr"]) for x in history_rows if x.get("project") and x.get("pr") is not None}
+        pr_rows = [x for x in all_github if x["kind"] == "prs" and (x["project"], x["number"]) in links]
+        shas = {(x["project"], x["sha"]) for x in pr_rows if x.get("sha")}
+        shas |= {(x["project"], x["sha"]) for x in history_rows
+                 if x.get("project") and x.get("sha") and x.get("kind") in ("ci", "test", "post_merge", "post_merge_verification")}
+        ci_rows = [x for x in all_github if x["kind"] == "ci" and x.get("sha") and (x["project"], x["sha"]) in shas]
+        gh = issue_rows + milestone_rows + pr_rows + ci_rows
+    hold_sql = "SELECT kind,project,issue,started_at,ended_at,cause,actor FROM hold_intervals WHERE (? IS NULL OR project IS NULL OR project='' OR project=?) AND (? IS NULL OR issue IS NULL OR issue=0 OR issue=?)"
+    holds_data = query(hold_sql, (project, project, issue, issue))
+    source_status = freshness()
+    return {"queue": queue, "queue_observed_at": queue_observed_at, "signals": signals, "github": gh, "holds": holds_data,
+            "stale_sources": [x for x in source_status if x["stale"]], "capacity": capacity(project=project, feature=feature, issue=issue)}
+
 @app.get("/api/agents")
 def agents(project: Optional[str] = None, feature: Optional[str] = None, issue: Optional[int] = None):
     runs = query("SELECT * FROM runs")
     work = query("SELECT run_id,project,kind,value FROM run_work")
-    mapped = {}
+    sessions = query("SELECT session,channel,parent_session,created_at,last_activity FROM sessions")
+    statuses = {x["session"]: x for x in query("SELECT * FROM session_status")}
+    links = query("SELECT run_id,session FROM run_sessions")
+    mapped, sessions_by_run, runs_by_session = {}, {}, {}
     for w in work: mapped.setdefault(w["run_id"], []).append(w)
+    for link in links:
+        sessions_by_run.setdefault(link["run_id"], []).append(link["session"])
+        runs_by_session.setdefault(link["session"], set()).add(link["run_id"])
+    session_by_id = {x["session"]: x for x in sessions}
     chosen = set()
+    unfiltered = not project and not feature and issue is None
     if feature and not project:
         raise HTTPException(status_code=422, detail="feature scope requires project")
     for r in runs:
         items = mapped.get(r["run_id"], [])
-        associated_project = [x for x in items if project is None or x["project"] == project]
-        has_feature = feature is None or any(x["kind"] == "feature" and x["value"] == feature for x in associated_project)
-        has_issue = issue is None or any(x["kind"] == "issue" and x["value"] == str(issue) for x in associated_project)
-        if has_feature and has_issue and associated_project:
-            chosen.add(r["run_id"])
+        if unfiltered:
+            chosen.add(r["run_id"]); continue
+        scoped = [x for x in items if not project or x["project"] == project]
+        if feature:
+            scoped = [x for x in scoped if x["kind"] != "feature" or x["value"] == feature]
+            has_feature = any(x["kind"] == "feature" and x["value"] == feature for x in scoped)
+        else: has_feature = True
+        has_issue = issue is None or any(x["kind"] == "issue" and x["value"] == str(issue) for x in scoped)
+        if has_feature and has_issue and scoped: chosen.add(r["run_id"])
     by_id = {r["run_id"]:r for r in runs}
     context = set()
     for run_id in tuple(chosen):
-        parent = by_id.get(run_id, {}).get("parent_run_id")
-        depth = 0
+        parent = by_id.get(run_id, {}).get("parent_run_id"); depth = 0
         while parent and parent in by_id and parent not in chosen and depth < 3:
             context.add(parent); parent = by_id[parent].get("parent_run_id"); depth += 1
     result = []
     for r in runs:
-        if r["run_id"] not in chosen and r["run_id"] not in context: continue
-        result.append({**r, "work": mapped.get(r["run_id"],[]) if r["run_id"] in chosen else [], "context_only": r["run_id"] in context, "outside_filter": r["run_id"] in context})
+        run_id = r["run_id"]
+        if run_id not in chosen and run_id not in context: continue
+        all_work = mapped.get(run_id, [])
+        session_ids = sessions_by_run.get(run_id, [])
+        if r.get("standalone_session") and r["standalone_session"] not in session_ids: session_ids = [r["standalone_session"], *session_ids]
+        visible_work = [x for x in all_work if (not project or x["project"] == project)
+                        and (not issue or x["kind"] != "issue" or x["value"] == str(issue))
+                        and (not feature or x["kind"] != "feature" or x["value"] == feature)] if run_id in chosen else []
+        scope_pairs = {(x["project"], x["value"]) for x in all_work if x["kind"] == "issue"}
+        if not scope_pairs: scope_pairs = {(x["project"], None) for x in all_work if x["kind"] == "feature"}
+        def safe_evidence(e, session_evidence=False):
+            if unfiltered: return True
+            if run_id in context or not visible_work: return False
+            ep, ei = e.get("project"), e.get("issue")
+            if ep is not None:
+                if project and ep != project: return False
+                if issue is not None and ei != issue: return False
+                if (ep, str(ei) if ei is not None else None) in scope_pairs: return True
+                return ei is None and issue is None and any(pair[0] == ep for pair in scope_pairs)
+            if ei is not None:
+                projects = {p for p, n in scope_pairs if n == str(ei)}
+                return len(projects) == 1 and (not project or project in projects) and (issue is None or issue == ei)
+            # Anonymous evidence is usable only when the run has one unique work scope;
+            # session evidence also needs a unique session-to-run mapping.
+            unique_scopes = {(p, n) for p, n in scope_pairs if (not project or p == project) and (issue is None or n == str(issue))}
+            unique_all = len(scope_pairs) == 1 and len(unique_scopes) == 1
+            return unique_all and (not session_evidence or runs_by_session.get(e.get("session"), set()) == {run_id})
+        if run_id in context:
+            result.append({**r, "work": [], "sessions": [], "context_only": True, "outside_filter": True,
+                           "project": None, "issue": None, "role": None, "revision": None, "attempt": r.get("attempt"), "branch": None, "pr": None})
+            continue
+        session_details = []
+        for session_id in session_ids:
+            record = session_by_id.get(session_id, {"session": session_id})
+            rows = query("SELECT kind,at,event_id,role,model,effort,revision,attempt,pr,branch,project,issue FROM events WHERE session=? ORDER BY at DESC,rowid DESC LIMIT 200", (session_id,))
+            safe_rows = [e for e in rows if safe_evidence(e, True)]
+            detail = {**record, "session": session_id}
+            if unfiltered or safe_rows:
+                state = statuses.get(session_id, {})
+                latest_at = safe_rows[0]["at"] if safe_rows else None
+                if unfiltered or (state.get("evidence_at") == latest_at and runs_by_session.get(session_id, set()) == {run_id}):
+                    detail.update(state)
+                if safe_rows:
+                    latest = safe_rows[0]
+                    detail.update({"last_event": latest["kind"], "last_observation": latest["at"], "current_turn_id": state.get("latest_turn_id") or latest["event_id"]})
+                for column, label in (("role", "role"), ("model", "model"), ("effort", "reasoning_effort")):
+                    val = next((e[column] for e in safe_rows if e.get(column)), None)
+                    if val: detail[label] = val
+            if unfiltered or safe_rows:
+                session_details.append(detail)
+        evidence_args = [run_id]; session_clause = ""
+        if session_ids:
+            session_clause = " OR session IN (" + ",".join("?" for _ in session_ids) + ")"; evidence_args.extend(session_ids)
+        evidence = query("SELECT kind,at,event_id,role,model,effort,revision,attempt,pr,branch,project,issue,session,run_id FROM events WHERE run_id=?" + session_clause + " ORDER BY at DESC,rowid DESC LIMIT 200", evidence_args)
+        evidence = [e for e in evidence if safe_evidence(e, e.get("session") is not None and e.get("run_id") is None)]
+        def latest_field(name): return next((event[name] for event in evidence if event.get(name) is not None), None)
+        roles = list(dict.fromkeys(event["role"] for event in evidence if event.get("role")))
+        models = list(dict.fromkeys(event["model"] for event in evidence if event.get("model")))
+        efforts = list(dict.fromkeys(event["effort"] for event in evidence if event.get("effort")))
+        project_name = next((x["project"] for x in visible_work), None)
+        issue_number = next((int(x["value"]) for x in visible_work if x["kind"] == "issue" and x["value"].isdigit()), None)
+        pr_number = latest_field("pr")
+        github_pr = query("SELECT branch FROM github WHERE project=? AND kind='prs' AND number=?", (project_name, pr_number)) if project_name and pr_number else []
+        primary = session_details[0] if len(session_details) == 1 else {}
+        lifecycle = [x.get("lifecycle_status") for x in session_details]
+        status_value = "potentially_stalled" if "potentially_stalled" in lifecycle else "running" if "running" in lifecycle else "unknown" if "unknown" in lifecycle or not lifecycle else "terminated"
+        result.append({**r, "session": session_ids[0] if len(session_ids) == 1 else None, "sessions": session_details,
+            "roles": roles, "models": models, "reasoning_efforts": efforts, "role": latest_field("role") or primary.get("role"),
+            "model": latest_field("model") or primary.get("model"), "reasoning_effort": latest_field("effort") or primary.get("reasoning_effort"),
+            "revision": latest_field("revision"), "attempt": latest_field("attempt") or r.get("attempt"), "pr": pr_number,
+            "branch": latest_field("branch") or (github_pr[0]["branch"] if github_pr else None), "lifecycle_status": status_value,
+            "last_observation": latest_field("at") or primary.get("last_observation"),
+            "current_turn_id": primary.get("current_turn_id") or next((e["event_id"] for e in evidence if e["event_id"]), None),
+            "current_activity": primary.get("last_event") or (evidence[0]["kind"] if evidence else None), "task_description": None,
+            "elapsed_seconds": primary.get("elapsed_seconds"), "work": visible_work, "project": project_name, "issue": issue_number,
+            "context_only": False, "outside_filter": False})
     return result
 
 if Path(__file__).with_name("ui").is_dir():
