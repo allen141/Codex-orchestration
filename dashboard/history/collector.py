@@ -76,31 +76,45 @@ def identity(stat):
 def collect_file(db, path, kind, docker=False):
     source = fingerprint(os.fsencode(path))
     now = timestamp(time.time())
+    old = db.execute("SELECT * FROM sources WHERE source=?", (source,)).fetchone()
+    existed = old is not None
+    relocated_source = None
     with db:
         db.execute("""INSERT INTO sources(source,kind,checked) VALUES(?,?,?)
                       ON CONFLICT(source) DO UPDATE SET checked=excluded.checked""", (source, kind, now))
-    old = db.execute("SELECT * FROM sources WHERE source=?", (source,)).fetchone()
+    if old is None:
+        old = db.execute("SELECT * FROM sources WHERE source=?", (source,)).fetchone()
     try:
         stat = path.stat()
         # A path change is a verified relocation only when the archived file is
         # the same inode and its already-consumed prefix still matches the
         # durable checkpoint. Preserve the old source row as historical evidence.
-        if kind == "rollout" and path.parent.name == "archived_sessions" and not old:
+        if kind == "rollout" and path.parent.name == "archived_sessions" and not existed:
+            candidates = []
             for prior in db.execute("SELECT * FROM sources WHERE kind='rollout' AND error='missing' AND succeeded IS NOT NULL"):
                 if prior["identity"] != identity(stat) or (prior["size"] or 0) > stat.st_size:
                     continue
                 try:
                     with path.open("rb") as stream:
-                        if prior["offset"] and anchor(stream, prior["offset"]) != prior["anchor"]:
+                        if anchor(stream, prior["offset"] or 0) != prior["anchor"]:
                             continue
                 except OSError:
                     continue
+                candidates.append(prior)
+            if len(candidates) == 1:
+                prior = candidates[0]
                 with db:
-                    db.execute("INSERT INTO sources(source,kind,checked,succeeded,rejected,identity,size,modified,offset,anchor,session) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    db.execute("""INSERT INTO sources(source,kind,checked,succeeded,rejected,identity,size,modified,offset,anchor,session)
+                                 VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source) DO UPDATE SET
+                                 succeeded=excluded.succeeded,rejected=excluded.rejected,
+                                 identity=excluded.identity,size=excluded.size,modified=excluded.modified,
+                                 offset=excluded.offset,anchor=excluded.anchor,session=excluded.session""",
                                (source, kind, now, prior["succeeded"], prior["rejected"], prior["identity"], prior["size"], prior["modified"], prior["offset"], prior["anchor"], prior["session"]))
                     db.execute("UPDATE sources SET error=NULL WHERE source=?", (prior["source"],))
+                relocated_source = prior["source"]
+                db.execute("INSERT OR REPLACE INTO source_relocations VALUES(?,?,?,?,?)",
+                           (prior["source"], source, prior["identity"], prior["offset"] or 0, prior["anchor"]))
                 old = db.execute("SELECT * FROM sources WHERE source=?", (source,)).fetchone()
-                break
         signature = (identity(stat), stat.st_size, stat.st_mtime_ns)
         if kind == "index":
             wal = path.with_name(path.name + "-wal")
@@ -111,7 +125,7 @@ def collect_file(db, path, kind, docker=False):
         with db:
             if signature == (old["identity"], old["size"], old["modified"]):
                 db.execute("UPDATE sources SET succeeded=?,error=NULL WHERE source=?", (now, source))
-                return
+                return relocated_source
             checkpoint = (None, None, None, 0)
             if kind in ("log", "rollout"):
                 checkpoint = tail(db, source, path, old, stat, docker, kind)
@@ -137,6 +151,7 @@ def collect_file(db, path, kind, docker=False):
     except (OSError, ValueError, RecursionError, sqlite3.Error) as exc:
         with db:
             db.execute("UPDATE sources SET error=? WHERE source=?", (type(exc).__name__, source))
+    return relocated_source
 
 
 def discover(state, artifacts, homes, docker_homes, github):
@@ -176,23 +191,36 @@ def reconcile(db, state, artifacts, homes=(), docker_homes=(), github=()):
     docker_homes = [Path(p).resolve() for p in docker_homes]
     roots = [Path(state).resolve(), Path(artifacts).resolve(), *homes, *docker_homes]
     checked = timestamp(time.time())
-    missing = {row[0] for row in db.execute("SELECT source FROM sources")}
+    paths = list(discover(roots[0], roots[1], homes, docker_homes, map(Path, github)))
+    fingerprints = {fingerprint(os.fsencode(path)) for path, _, _ in paths}
+    missing = {row[0] for row in db.execute("SELECT source FROM sources") if row[0] not in fingerprints}
+    with db:
+        db.executemany("UPDATE sources SET checked=?,error='missing' WHERE source=?",
+                       ((checked, key) for key in missing))
     seen = set()
-    for path, kind, docker in discover(roots[0], roots[1], homes, docker_homes, map(Path, github)):
+    for path, kind, docker in paths:
         if path in seen:
             continue
         seen.add(path)
         missing.discard(fingerprint(os.fsencode(path)))
-        collect_file(db, path, kind, docker)
+        relocated = collect_file(db, path, kind, docker)
+        if relocated:
+            missing.discard(relocated)
     with db:
-        db.executemany("UPDATE sources SET checked=?,error='missing' WHERE source=?",
-                       ((checked, key) for key in missing))
-        # Clear only prior rollout paths whose checkpoint was transferred by
-        # collect_file after inode and consumed-prefix verification.
-        db.execute("""UPDATE sources SET error=NULL WHERE kind='rollout' AND error='missing'
-                     AND EXISTS (SELECT 1 FROM sources current WHERE current.kind='rollout'
-                       AND current.error IS NULL AND current.source<>sources.source
-                       AND current.identity=sources.identity AND current.offset>=sources.offset)""")
+        for alias in db.execute("SELECT * FROM source_relocations").fetchall():
+            successor = db.execute("SELECT * FROM sources WHERE source=?", (alias["successor"],)).fetchone()
+            valid = alias["successor"] in fingerprints and successor and not successor["error"]
+            if valid:
+                try:
+                    successor_path = next(path for path, _, _ in paths
+                                          if fingerprint(os.fsencode(path)) == alias["successor"])
+                    with successor_path.open("rb") as stream:
+                        valid = (identity(os.stat(successor_path)) == alias["identity"] and
+                                 anchor(stream, alias["consumed"]) == alias["anchor"])
+                except (OSError, StopIteration):
+                    valid = False
+            db.execute("UPDATE sources SET error=? WHERE source=?",
+                       (None if valid else "missing", alias["predecessor"]))
         for root in set(roots):
             error = None if root.is_dir() and os.access(root, os.R_OK | os.X_OK) else "unavailable"
             db.execute("""INSERT INTO sources(source,kind,checked,succeeded,error) VALUES(?,'root',?,?,?)

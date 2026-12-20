@@ -192,6 +192,52 @@ class ImportTests(unittest.TestCase):
         self.collect(errors=0)
         self.assertEqual(self.count("events WHERE origin='rollout'"), 5)
 
+    def test_archive_relocation_transfers_checkpoint_and_appends_once(self):
+        archive = self.home / "archived_sessions"
+        archive.mkdir()
+        append(self.rollout, meta("before"))
+        self.collect()
+        original_offset = self.db.execute("SELECT offset FROM sources WHERE kind='rollout'").fetchone()[0]
+        moved = archive / "moved.jsonl"
+        self.rollout.rename(moved)
+        append(moved, meta("after"))
+        with patch("history.collector.rollout", wraps=rollout) as read:
+            self.collect()
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual(self.db.execute("SELECT offset FROM sources WHERE source=?",
+                                         (self.db.execute("SELECT source FROM sources WHERE error IS NULL AND kind='rollout' ORDER BY checked DESC LIMIT 1").fetchone()[0],)).fetchone()[0], moved.stat().st_size)
+        self.assertGreater(original_offset, 0)
+        self.assertEqual(self.rows("SELECT session FROM sessions ORDER BY session"), [("after",), ("before",)])
+        self.assertEqual(self.count("sources WHERE error='missing'"), 0)
+
+    def test_same_inode_rewrite_keeps_missing_source_degraded(self):
+        archive = self.home / "archived_sessions"
+        archive.mkdir()
+        append(self.rollout, meta("original"))
+        self.collect()
+        moved = archive / "rewritten.jsonl"
+        self.rollout.rename(moved)
+        moved.write_text(json.dumps(meta("replacement")) + "\n")
+        self.collect(errors=1)
+        self.assertEqual(self.count("sources WHERE error='missing'"), 1)
+        self.assertEqual(self.rows("SELECT session FROM sessions ORDER BY session"),
+                         [("original",), ("replacement",)])
+
+    def test_verified_alias_degrades_when_successor_disappears_or_changes(self):
+        archive = self.home / "archived_sessions"
+        archive.mkdir()
+        append(self.rollout, meta("kept"))
+        self.collect()
+        moved = archive / "moved.jsonl"
+        self.rollout.rename(moved)
+        self.collect()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM source_relocations").fetchone()[0], 1)
+        self.restart()
+        moved.rename(archive / "gone.jsonl")
+        (archive / "gone.jsonl").unlink()
+        self.collect(errors=2)
+        self.assertEqual(self.count("sources WHERE error='missing'"), 2)
+
     def test_index_only_session_and_old_schema(self):
         path = self.home / "state_4.sqlite"
         with closing(sqlite3.connect(path)) as source:
