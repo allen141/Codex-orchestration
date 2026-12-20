@@ -263,7 +263,7 @@ def overview(project: Optional[str] = None, feature: Optional[str] = None, issue
     if feature:
         scoped_projects = {x["project"] for x in history_rows if x.get("project")}
         gh = [x for x in gh if x["project"] in scoped_projects]
-    hold_sql = "SELECT kind,project,issue,started_at,ended_at,cause,actor FROM hold_intervals WHERE (? IS NULL OR project='' OR project=?) AND (? IS NULL OR issue=0 OR issue=?)"
+    hold_sql = "SELECT kind,project,issue,started_at,ended_at,cause,actor FROM hold_intervals WHERE (? IS NULL OR project IS NULL OR project='' OR project=?) AND (? IS NULL OR issue IS NULL OR issue=0 OR issue=?)"
     holds_data = query(hold_sql, (project, project, issue, issue))
     source_status = freshness()
     return {"queue": queue, "signals": signals, "github": gh, "holds": holds_data,
