@@ -12,3 +12,17 @@ The starter does not automatically start a worker or merge code until a project 
 2. Deliver a ready issue through an isolated worker, independent review, CI, and protected merge.
 3. Test worker interruption, duplicate issue discovery and post-merge repair.
 4. Add durable process supervision and a second project; test shared capacity and mobile escalation.
+
+## Unraid worker execution
+
+The project resides on the HDD array at `/mnt/user/codex-storage/projects/codex-orchestrator`. Keep registered repository checkouts under `/mnt/user/codex-storage/projects` and create each independent worker's Git worktree beneath `/mnt/cache/codex-workspaces`. The SSD holds active worktrees and worker authentication. Keep durable worker artifacts in `/mnt/user/codex-storage/artifacts` and orchestration state in `/mnt/user/codex-storage/state`.
+
+Launch workers with the configured `execution.worker_launcher` in `projects.json`, passing the absolute worktree path followed by Codex CLI arguments. The launcher starts a disposable Docker container using the existing Node image and exposes only the selected worktree, its Git metadata, a dedicated artifact directory at `/artifacts`, and the persistent worker home. Authenticate that home with the existing Codex subscription before launching live workers. The worker container has Docker's default seccomp policy, no Linux capabilities, and no Docker socket.
+
+The coordinator remains responsible for ready-issue eligibility, claims, scheduling, verification, and merge ownership.
+
+## Coordinator defaults
+
+The role-specific models, reasoning effort, polling intervals, worker limits and subscription reserve live in `projects.json`. Launch the coordinator on GPT-6.3-Astra with Persistent reasoning, standard subscription service, workspace-write permissions and automatic approval review. Use the existing app-server daemon so the thread and goal survive client disconnection. Begin by reconciling the durable issue records and GitHub state.
+
+Use one worker at a time, keep 30% of both observed subscription windows available for interactive work, and pause new dispatch if headroom is unavailable. Pass the configured model and reasoning effort explicitly to each isolated worker (for example, `exec -m gpt-6.2-sol -c 'model_reasoning_effort="medium"'`). Choose the role based on the issue complexity. Reuse a worker session for repairs within the same issue; use independent sessions for review. Poll idle queues every five minutes and active CI every minute. Never enable paid fallback.

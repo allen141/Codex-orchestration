@@ -2,4 +2,5 @@
 name: define-feature
 description: Clarify project feature requirements and prepare an approved issue.
 ---
-Inspect the repository and relevant existing issues. Collaborate on intent, constraints, non-goals, edge cases and acceptance criteria. Present a testable issue with dependencies and verification commands. On developer authorization publish it to the project tracker and mark ready.
+Read projects.json, the target repository's AGENTS.md, relevant code, and existing issues. Discuss intent, scope, constraints, edge cases, dependencies, non-goals and testable acceptance criteria. Split work only where each issue can deliver independently.
+Prepare an issue with a revision, priority, dependency issue links, acceptance criteria, verification commands, and rollout or compatibility requirements. Present it for developer approval. Publish only when authorized. Apply the configured ready label only after explicit approval of that revision. Material changes require renewed approval. Link related issues and preserve the approved revision for dispatch.

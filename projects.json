@@ -1,1 +1,83 @@
-{"projects":[],"defaults":{"max_workers":2,"max_attempts":3,"reserve_percent":20,"paid_fallback":false}}
+{
+  "projects": [
+    {
+      "id": "meal_tracker",
+      "repository": "allen141/meal_tracker",
+      "path": "/mnt/user/codex-storage/projects/meal_tracker",
+      "default_branch": "main",
+      "priority": 1,
+      "max_workers": 1,
+      "ready_label": "ready",
+      "required_checks": [
+        "test",
+        "containers",
+        "preview-compatibility",
+        "controller-policy",
+        "publish"
+      ],
+      "review_required": true,
+      "merge_owner": "orchestrator",
+      "dispatch_enabled": true,
+      "post_merge_checks": [
+        "Successful Application workflow on merged main commit, including publish",
+        "Read-only production readiness and version checks per deployment runbook"
+      ],
+      "policy_status": "Developer accepted ruleset and approved issue #6 revision 1; orchestrator enforces independent review and CI before merge.",
+      "review_policy": {
+        "reviewer": "independent Codex worker",
+        "github_approval": "Not required by current GitHub ruleset; independent Codex review of the current commit required by orchestrator",
+        "invalidate_on_new_commit": true
+      },
+      "pilot_issue": "https://github.com/allen141/meal_tracker/issues/6"
+    }
+  ],
+  "defaults": {
+    "max_workers": 1,
+    "max_attempts": 3,
+    "reserve_percent": 30,
+    "paid_fallback": false,
+    "idle_poll_seconds": 300,
+    "active_ci_poll_seconds": 60,
+    "fresh_session_per_issue": true
+  },
+  "execution": {
+    "mode": "docker",
+    "worker_launcher": "/mnt/cache/appdata/codex/codex-worker",
+    "repository_root": "/mnt/user/codex-storage/projects",
+    "worktree_root": "/mnt/cache/codex-workspaces",
+    "artifact_root": "/mnt/user/codex-storage/artifacts",
+    "worker_home": "/mnt/cache/appdata/codex/worker-home",
+    "state_root": "/mnt/user/codex-storage/state"
+  },
+  "models": {
+    "coordinator": {
+      "model": "gpt-6.3-astra",
+      "reasoning_effort": "persistent"
+    },
+    "planning": {
+      "model": "gpt-6.3-astra",
+      "reasoning_effort": "high"
+    },
+    "simple_implementation": {
+      "model": "gpt-6.2-sol",
+      "reasoning_effort": "medium"
+    },
+    "complex_implementation": {
+      "model": "gpt-6.3-astra",
+      "reasoning_effort": "high"
+    },
+    "independent_review": {
+      "model": "gpt-6.3-astra",
+      "reasoning_effort": "high"
+    },
+    "difficult_debugging": {
+      "model": "gpt-6.3-astra",
+      "reasoning_effort": "xhigh"
+    },
+    "status_reporting": {
+      "model": "gpt-6.2-sol",
+      "reasoning_effort": "low"
+    }
+  },
+  "priority_override": "Developer priority override: Until the read-only orchestration dashboard D01\u2013D07 revision 2 in docs/issues/dashboard.md (including historical agent launch trees) is delivered and verified, devote all available development effort exclusively to it. Start with D01, work in dependency order and advance independent dashboard tasks when blocked. Suspend unrelated new work even during holds. Preserve monitoring, existing ownership, production holds and required safety repairs. Reconcile and report missing repository, registration, readiness or capacity with recommended action. Do not self-approve or bypass ready, review, CI, reserve or deployment gates. Resume ordinary scheduling only after verified completion."
+}
