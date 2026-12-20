@@ -19,7 +19,9 @@ def event_kind(data):
     if value in ("hold_start", "hold_started", "hold_end", "hold_ended",
                  "launch_requested", "launch_confirmed", "launch_failed", "retry",
                  "queued", "started", "completed", "failed", "verified", "capacity",
-                 "dispatch", "review", "merge", "ci", "post_merge", "blocked"):
+                 "dispatch", "review", "merge", "ci", "post_merge", "blocked", "queue",
+                 "implementation", "test", "independent_review", "post_merge_verification",
+                 "blocker", "capacity"):
         return value
     return "observation"
 
@@ -89,7 +91,7 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
     run = first(data, identifier, "run_id", "agent_run_id")
     # Coordinator logs can contain both the observer session and a child thread.
     session = first(data, identifier, "worker_session_id", "thread_id", "session_id")
-    launcher = tag(data.get("launcher_type"))
+    launcher = tag(data.get("launcher_type") or data.get("actor_type"))
     observer = identifier(data.get("session_id"))
     defaults = obj(data.get("defaults"))
     row = dict(
@@ -107,7 +109,7 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
         effort=first(data, tag, "reasoning_effort", "effort"),
         previous=tag(data.get("from")), state=first(data, tag, "state", "to", "status"),
         launcher_type=launcher if launcher in ("developer", "agent", "coordinator") else None,
-        launcher_id=identifier(data.get("launcher_id")),
+        launcher_id=identifier(data.get("launcher_id") or data.get("actor_id")),
         parent_run_id=identifier(data.get("parent_run_id")),
         launched_at=first(data, timestamp, "launched_at", "launch_time", "started_at"),
         retry_of=first(data, identifier, "retry_of", "retry_of_run_id", "retry_origin"),

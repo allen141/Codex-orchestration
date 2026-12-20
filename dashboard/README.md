@@ -96,3 +96,44 @@ SELECT day, window, observations, peak_used FROM capacity_daily ORDER BY day;
 SELECT kind, checked, succeeded, error, rejected FROM sources WHERE error IS NOT NULL OR rejected>0;
 SELECT project, number, state, updated_at FROM github WHERE kind='issues';
 ```
+
+## D02 event producer integration
+
+An orchestrator can record a dispatch without importing this package into its
+execution path. Append structured records to the configured artifacts JSONL;
+the read-only collector imports them on its next scan. A launch request is not
+a start: emit `launch_requested`, then `launch_confirmed` only after the child
+session is observed, or `launch_failed` with a machine-readable failure code.
+Give each attempt a new `run_id`; set `retry_of`, `attempt`, direct
+`launcher_type`/`launcher_id`, `parent_run_id`, role, issue and feature fields.
+Never rewrite launcher evidence when a replacement coordinator takes over.
+
+```python
+from history.emit import emit, launch_event, milestone
+
+log = "/artifacts/orchestration-current.jsonl"
+emit(log, launch_event("launch_requested", run_id="run-17", role="implementer",
+     actor_type="coordinator", actor_id="coord-2", attempt=1,
+     project="owner/repo", issue=2, feature_ids=["dashboard"]))
+emit(log, launch_event("launch_confirmed", run_id="run-17", role="implementer",
+     actor_type="coordinator", actor_id="coord-2", attempt=1,
+     project="owner/repo", issue=2, session_id="thread-17"))
+emit(log, milestone("independent_review", state="started", run_id="review-3",
+     project="owner/repo", issue=2))
+```
+
+`session_status` derives running, potentially stalled (five minutes without an
+observed event), terminated and unknown states from task boundaries and latest
+activity. It is observational only. `events.tokens` retains task usage and
+`capacity` retains short-term/weekly samples and reset timestamps when supplied.
+Use `estimated_agent_usage` from `history.emit` to split task deltas across
+known sessions; its output explicitly labels estimates or unavailable values.
+Elapsed time is derived from observed start and terminal timestamps. This
+collector does not call workers, change holds, terminate sessions or require
+dashboard availability for execution.
+
+```sql
+SELECT session, lifecycle_status, evidence_at FROM session_status;
+SELECT session, kind, at, tokens FROM events WHERE kind='token_count';
+SELECT window, sampled_at, used, resets_at FROM capacity ORDER BY sampled_at;
+```
