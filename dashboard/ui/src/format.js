@@ -1,0 +1,1 @@
+export function formatDuration(seconds){if(typeof seconds!=="number"||!Number.isFinite(seconds)||seconds<0)return"unknown";const n=Math.floor(seconds),h=Math.floor(n/3600),m=Math.floor(n%3600/60),s=n%60;return h?`${h}h ${m}m`:m?`${m}m ${s}s`:`${s}s`}

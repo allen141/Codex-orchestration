@@ -73,3 +73,11 @@ def first(data, validate, *keys):
         value = validate(data.get(key))
         if value is not None:
             return value
+
+
+def branch_name(value):
+    """Accept a bounded Git branch/ref name without path text or control characters."""
+    if (isinstance(value, str) and len(value) <= 160
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", value)
+            and ".." not in value and "//" not in value and not value.endswith(("/", "."))):
+        return value

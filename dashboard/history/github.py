@@ -1,6 +1,6 @@
 """Apply a read-only GitHub metadata export. Network polling belongs to D03."""
 
-from .fields import first, flag, identifier, number, obj, sha, tag, timestamp
+from .fields import first, flag, identifier, number, obj, sha, tag, timestamp, branch_name
 
 
 def synchronize(db, data):
@@ -22,11 +22,14 @@ def synchronize(db, data):
             if isinstance(milestone, dict):
                 milestone = milestone.get("number")
             db.execute("""
-                INSERT INTO github VALUES(?,?,?,?,?,?,?,?,?,?)
+                INSERT INTO github(project,kind,number,state,updated_at,milestone,parent,sha,conclusion,draft,branch)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(project,kind,number) DO UPDATE SET
                   state=excluded.state,updated_at=excluded.updated_at,milestone=excluded.milestone,
-                  parent=excluded.parent,sha=excluded.sha,conclusion=excluded.conclusion,draft=excluded.draft
+                  parent=excluded.parent,sha=excluded.sha,conclusion=excluded.conclusion,draft=excluded.draft,
+                  branch=coalesce(excluded.branch,github.branch)
                 WHERE github.updated_at IS NULL OR excluded.updated_at >= github.updated_at
             """, (project, kind, key, state, timestamp(row.get("updated_at")), number(milestone),
                   number(row.get("parent")), sha(row.get("head_sha")) or sha(obj(row.get("head")).get("sha")),
-                  tag(row.get("conclusion")), flag(row.get("draft"))))
+                  tag(row.get("conclusion")), flag(row.get("draft")),
+                  branch_name(obj(row.get("head")).get("ref") or row.get("head_ref"))))

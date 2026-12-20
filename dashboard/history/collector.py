@@ -189,10 +189,20 @@ def connect(database):
         db.execute("PRAGMA foreign_keys=ON")
         with db:
             # Refresh derived views and links in the same upgrade transaction.
+            # The event and GitHub columns below also upgrade D04-era databases.
             db.executescript("BEGIN; DROP VIEW IF EXISTS session_status; "
                              "DROP VIEW IF EXISTS task_elapsed; DROP VIEW IF EXISTS run_work; "
                              "DROP VIEW IF EXISTS event_run_sessions; "
                              + Path(__file__).with_name("schema.sql").read_text())
+            for table, column, definition in (("events", "branch", "TEXT"),
+                                               ("events", "queue_position", "INTEGER"),
+                                               ("github", "branch", "TEXT")):
+                columns = [row[1] for row in db.execute("PRAGMA table_info(" + table + ")")]
+                if column not in columns:
+                    db.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition)
+            # Earlier projection imports could interpret a missing source column as a string literal.
+            db.execute("UPDATE events SET branch=NULL WHERE branch='branch'")
+            db.execute("UPDATE github SET branch=NULL WHERE branch='branch'")
             reconcile_run_sessions(db)
     except Exception:
         db.close()
