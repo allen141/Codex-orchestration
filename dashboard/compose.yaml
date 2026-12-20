@@ -1,0 +1,35 @@
+services:
+  dashboard:
+    build: .
+    container_name: codex-dashboard
+    restart: unless-stopped
+    ports:
+      - "${DASHBOARD_BIND:-192.168.1.10}:8080:8080"
+    environment:
+      DASHBOARD_DB: /data/history.sqlite
+      DASHBOARD_STATE: /inputs/state
+      DASHBOARD_ARTIFACTS: /inputs/artifacts
+      GITHUB_REPOS: ${GITHUB_REPOS:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    volumes:
+      - type: bind
+        source: ${STATE_PATH:-/mnt/user/codex-storage/state}
+        target: /inputs/state
+        read_only: true
+      - type: bind
+        source: ${ARTIFACTS_PATH:-/mnt/user/codex-storage/artifacts}
+        target: /inputs/artifacts
+        read_only: true
+      - type: bind
+        source: ${DASHBOARD_DB_DIR:-/mnt/cache/appdata/codex-dashboard}
+        target: /data
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=2)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

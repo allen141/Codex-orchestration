@@ -144,3 +144,44 @@ SELECT session, turn_id, elapsed_seconds, elapsed_status FROM task_elapsed;
 SELECT session, kind, at, tokens FROM events WHERE kind='token_count';
 SELECT window, sampled_at, used, resets_at FROM capacity ORDER BY sampled_at;
 ```
+
+## D03 service
+
+Build with `docker compose build` and run `docker compose up -d`. Set
+`DASHBOARD_BIND` to a private Unraid LAN address, `STATE_PATH` and
+`ARTIFACTS_PATH` to the narrowly scoped input directories, and
+`DASHBOARD_DB_DIR` to a directory on cache/SSD. The two input mounts are
+read-only. Do not mount a home directory, Docker socket or worker credentials.
+Provision a fine-grained GitHub token limited to repository metadata read for
+only the selected repositories, as `GITHUB_TOKEN`; set `GITHUB_REPOS` to a
+comma-separated allowlist. Do not put the token in source control. The API
+binds without login, so firewall the selected LAN interface and restrict
+network access at Unraid. No database backup integration is configured.
+
+The service polls local sources and GitHub immediately at startup and every
+five minutes. `GET /api/refresh` reports activity; `POST /api/refresh` requests
+collection only and coalesces concurrent requests. `/health` is suitable for
+the container health check. `docker compose stop` sends SIGTERM and Uvicorn
+waits up to ten seconds for graceful shutdown. SQLite is opened read-only by
+API queries; only the collector writes it. Collection errors expose source
+class and exception type, never credentials or response bodies. Refresh status
+is in process memory and resets on restart; source checkpoints and data remain
+in SQLite on the SSD.
+
+### Protected-main release
+
+The repository workflow runs tests and Compose config on PRs, then publishes an
+immutable SHA-tagged image to GHCR after a successful push to protected `main`.
+It has no host credentials, self-hosted PR runner, or deployment access. A
+host-side deployment mechanism must pull the exact image SHA, replace the
+service, poll `/health`, and restore the previous image tag on failure; keep
+that mechanism on Unraid with pull-only GHCR credentials and report its job
+result through an operator-visible deployment record. This repository does not
+have authorized Unraid credentials or a narrowly scoped host deploy endpoint,
+so automatic deploy and rollback are not enabled by this increment.
+
+No real host was available for resource measurement. The service has one
+Uvicorn worker, a single 300-second collector schedule and bounded query output;
+measure idle RSS and CPU on the target Unraid host before rollout. The target
+remains below 256 MB RAM. Roll back by restoring the previously running image
+SHA with Compose and check `/health`; keep the same SSD data directory.
