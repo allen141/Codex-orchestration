@@ -12,6 +12,7 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from history.attribution import ATTRIBUTION_CONFLICT, reconcile_run_sessions
 
 DB = os.getenv("DASHBOARD_DB", "/data/history.sqlite")
 STATE = os.getenv("DASHBOARD_STATE", "/inputs/state")
@@ -56,7 +57,7 @@ def merge_projection(db, source_path):
                 "work": ["event", "project", "kind", "value"], "evidence": ["event", "source"],
                 "capacity": ["event", "window"], "agent_usage": ["event", "session"],
                 "holds": ["event", "kind", "project", "issue"], "github": ["project", "kind", "number"],
-                "run_sessions": ["run_id", "session"]}
+                "event_session_attribution": ["event"], "run_sessions": ["run_id", "session"]}
             mutable = {"sources", "events", "agent_runs", "sessions", "agent_usage", "github"}
             source_tables = {r[0] for r in db.execute("SELECT name FROM projection.sqlite_master WHERE type='table'")}
             for table, keys in keys_by_table.items():
@@ -67,6 +68,10 @@ def merge_projection(db, source_path):
                     continue
                 names = ",".join('"'+c+'"' for c in target)
                 values = ",".join('"'+c+'"' if c in source else "NULL" for c in target)
+                if table == "event_session_attribution":
+                    db.execute("INSERT INTO main."+table+" ("+names+") SELECT "+values+
+                               " FROM projection."+table+" WHERE 1 " + ATTRIBUTION_CONFLICT)
+                    continue
                 if table not in mutable:
                     db.execute("INSERT OR IGNORE INTO main."+table+" ("+names+") SELECT "+values+" FROM projection."+table)
                     continue
@@ -80,14 +85,30 @@ def merge_projection(db, source_path):
                 predicate = ""
                 if table == "sources": predicate = " WHERE excluded.checked >= main.sources.checked"
                 elif table == "github": predicate = " WHERE excluded.updated_at IS NOT NULL AND (main.github.updated_at IS NULL OR excluded.updated_at >= main.github.updated_at)"
+                elif table == "agent_runs":
+                    updates = ['"'+c+'"=coalesce(main.agent_runs."'+c+'",excluded."'+c+'")'
+                               for c in target if c not in keys]
+                elif table == "sessions":
+                    updates = [
+                        '"channel"=coalesce(main.sessions."channel",excluded."channel")',
+                        '"parent_session"=coalesce(main.sessions."parent_session",excluded."parent_session")',
+                        '"created_at"=coalesce(main.sessions."created_at",excluded."created_at")',
+                        '"last_activity"=CASE WHEN main.sessions."last_activity" IS NULL OR '
+                        'excluded."last_activity" > main.sessions."last_activity" '
+                        'THEN excluded."last_activity" ELSE main.sessions."last_activity" END',
+                    ]
+                filter_null_sessions = " AND session IS NOT NULL" if table == "sessions" else ""
                 db.execute("INSERT INTO main."+table+" ("+names+") SELECT "+values+" FROM projection."+table+
-                           " WHERE 1 ON CONFLICT ("+",".join('"'+k+'"' for k in keys)+") DO UPDATE SET "+",".join(updates)+predicate)
+                           " WHERE 1"+filter_null_sessions+" ON CONFLICT ("+",".join('"'+k+'"' for k in keys)+") DO UPDATE SET "+",".join(updates)+predicate)
                 if table in ("events", "github") and "branch" in target and "branch" in source:
                     match = " AND ".join('src."'+k+'"=main."'+table+'"."'+k+'"' for k in keys)
                     branch_guard = " AND src.\"branch\" IS NOT NULL"
                     if table == "github":
                         branch_guard += " AND src.\"updated_at\" IS NOT NULL AND (main.github.updated_at IS NULL OR src.\"updated_at\">=main.github.updated_at)"
                     db.execute("UPDATE main."+table+" SET branch=(SELECT src.\"branch\" FROM projection."+table+" src WHERE "+match+") WHERE EXISTS (SELECT 1 FROM projection."+table+" src WHERE "+match+branch_guard+")")
+            # Membership is derived from the combined evidence. An older
+            # projector may still publish stale links and usage assignments.
+            reconcile_run_sessions(db)
         db.execute("DETACH DATABASE projection")
     except Exception:
         if db.in_transaction: db.rollback()
@@ -229,7 +250,9 @@ def refresh_now():
 
 @app.get("/api/state")
 def state(project: Optional[str] = None, feature: Optional[str] = None, issue: Optional[int] = None):
-    rows = query("SELECT project,issue,revision,pr,sha,state,at,run_id,attempt,role,model,session FROM job_state")
+    rows = query("""SELECT j.project,j.issue,j.revision,j.pr,j.sha,j.state,j.at,j.run_id,j.attempt,j.role,j.model,
+                           CASE WHEN j.run_id IS NULL THEN j.session ELSE r.session END AS session
+                    FROM job_state j LEFT JOIN event_run_sessions r ON r.event=j.id""")
     if feature:
         scoped = {(x["project"],x["issue"]) for x in query("SELECT DISTINCT e.project,e.issue FROM work w JOIN events e ON e.id=w.event WHERE w.kind='feature' AND w.value=?", (feature,))}
         rows = [r for r in rows if (r["project"],r["issue"]) in scoped]
@@ -237,7 +260,10 @@ def state(project: Optional[str] = None, feature: Optional[str] = None, issue: O
 
 @app.get("/api/history")
 def history(project: Optional[str] = None, issue: Optional[int] = None, feature: Optional[str] = None, limit: int = 500):
-    sql = "SELECT DISTINCT e.id,e.kind,e.at,e.origin,e.project,e.issue,e.revision,e.pr,e.sha,e.session,e.run_id,e.attempt,e.role,e.state,e.queue_position FROM events e"
+    sql = """SELECT DISTINCT e.id,e.kind,e.at,e.origin,e.project,e.issue,e.revision,e.pr,e.sha,
+               CASE WHEN e.run_id IS NULL THEN e.session ELSE r.session END AS session,
+               e.run_id,e.attempt,e.role,e.state,e.queue_position
+               FROM events e LEFT JOIN event_run_sessions r ON r.event=e.id"""
     args = []
     if feature:
         sql += " JOIN work w ON w.event=e.id AND w.kind='feature' AND w.value=?"

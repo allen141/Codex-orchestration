@@ -56,6 +56,29 @@ CREATE TABLE IF NOT EXISTS run_sessions (
     run_id TEXT REFERENCES agent_runs, session TEXT, PRIMARY KEY(run_id, session)
 );
 CREATE INDEX IF NOT EXISTS by_session ON run_sessions(session);
+-- Supplemental evidence keyed by the existing, replay-stable event ID.
+CREATE TABLE IF NOT EXISTS event_session_attribution (
+    event TEXT PRIMARY KEY REFERENCES events(id), session TEXT, observer_session TEXT
+);
+CREATE VIEW IF NOT EXISTS event_run_sessions AS
+WITH recorded AS (
+    SELECT e.id, e.run_id, e.session, e.observer_session,
+           e.origin='log' AND e.run_id <> 'session:' || e.session AND e.observer_session IS NULL
+               AND (e.launcher_type='coordinator' AND e.session=e.launcher_id OR
+                    (e.launcher_type IS NULL AND e.launcher_id IS NULL
+                     AND r.launcher_type='coordinator' AND e.session=r.launcher_id))
+               AND (e.kind IN ('launch_requested','launch_failed') OR
+                    (e.kind IN ('observation','implementation','independent_review') AND
+                     e.role IN ('implementation','implementer','independent_review','reviewer')))
+               AS legacy_observer
+    FROM events e LEFT JOIN agent_runs r ON r.run_id=e.run_id WHERE e.run_id IS NOT NULL
+)
+SELECT r.id AS event, r.run_id,
+       CASE WHEN a.event IS NOT NULL THEN a.session
+            WHEN r.legacy_observer THEN NULL ELSE r.session END AS session,
+       coalesce(a.observer_session, r.observer_session,
+                CASE WHEN r.legacy_observer THEN r.session END) AS observer_session
+FROM recorded r LEFT JOIN event_session_attribution a ON a.event=r.id;
 CREATE TABLE IF NOT EXISTS sessions (
     session TEXT PRIMARY KEY, channel TEXT, parent_session TEXT,
     created_at TEXT, last_activity TEXT
@@ -122,7 +145,23 @@ SELECT DISTINCT coalesce(e.run_id, r.run_id, 'session:' || e.session) AS run_id,
        w.project, w.kind, w.value
 FROM work w JOIN events e ON e.id=w.event
 LEFT JOIN mapping r ON r.session=e.session AND e.run_id IS NULL
-WHERE e.run_id IS NOT NULL OR (e.session IS NOT NULL AND (r.session IS NULL OR r.run_id IS NOT NULL));
+WHERE e.run_id IS NOT NULL OR (
+    e.session IS NOT NULL AND (r.session IS NULL OR r.run_id IS NOT NULL)
+    AND NOT (e.origin='reference' AND e.kind IN ('session_id','coordinator_session_id')
+        AND EXISTS (
+            SELECT 1 FROM events parent
+            JOIN evidence pe ON pe.event=parent.id
+            JOIN evidence re ON re.event=e.id AND re.source=pe.source
+            JOIN event_run_sessions resolved ON resolved.event=parent.id
+            WHERE parent.origin IN ('log','snapshot') AND parent.project IS e.project
+              AND parent.issue IS e.issue AND parent.revision IS e.revision AND parent.pr IS e.pr
+              AND parent.at IS e.at AND resolved.session IS NOT e.session
+              AND (resolved.observer_session=e.session OR parent.observer_session=e.session
+                   OR e.kind='coordinator_session_id'
+                   OR (resolved.observer_session IS NULL AND parent.session IS NULL))
+        )
+    )
+);
 
 CREATE VIEW IF NOT EXISTS job_state AS
 WITH ranked AS (
