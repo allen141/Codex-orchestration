@@ -64,7 +64,7 @@ def samples(data, at):
 
 def holds(data, kind, project, issue):
     result = []
-    actor = identifier(data.get("actor"))
+    actor = identifier(data.get("actor_id") or data.get("actor"))
     for name in ("dispatch", "merge"):
         key = name + "_hold"
         active = flag(data.get(key))
@@ -161,6 +161,16 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
                                    THEN excluded.last_activity ELSE last_activity END
         """, dict(row, created=timestamp(data.get("created_at")) or
                   (at if kind == "session_meta" else None)))
+        if kind == "token_count":
+            prior = db.execute("SELECT tokens FROM events WHERE session=? AND kind='token_count' "
+                               "AND at<=? AND id<>? ORDER BY at DESC,rowid DESC LIMIT 1",
+                               (session, at, key)).fetchone()
+            previous = prior[0] if prior else 0
+            delta = max(0, row["tokens"] - previous) if row["tokens"] is not None else None
+            mapping = db.execute("SELECT run_id FROM run_sessions WHERE session=?", (session,)).fetchall()
+            run_id = mapping[0][0] if len(mapping) == 1 else None
+            db.execute("INSERT OR IGNORE INTO agent_usage VALUES(?,?,?,?,?,?)",
+                       (key, session, run_id, delta, "estimate" if delta is not None else "unavailable", key))
     return row
 
 

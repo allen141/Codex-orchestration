@@ -31,6 +31,12 @@ CREATE TABLE IF NOT EXISTS capacity (
     used REAL, remaining REAL, resets_at TEXT, reserve REAL,
     PRIMARY KEY(event, window)
 );
+CREATE TABLE IF NOT EXISTS agent_usage (
+    event TEXT REFERENCES events, session TEXT, run_id TEXT, tokens INTEGER,
+    measurement TEXT NOT NULL, source_event TEXT,
+    PRIMARY KEY(event,session)
+);
+CREATE INDEX IF NOT EXISTS agent_usage_session ON agent_usage(session,event);
 CREATE INDEX IF NOT EXISTS sample_time ON capacity(sampled_at);
 CREATE TABLE IF NOT EXISTS holds (
     event TEXT REFERENCES events, kind TEXT, project TEXT, issue INTEGER,

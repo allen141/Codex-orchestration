@@ -125,9 +125,11 @@ emit(log, milestone("independent_review", state="started", run_id="review-3",
 `session_status` derives running, potentially stalled (five minutes without an
 observed event), terminated and unknown states from task boundaries and latest
 activity. It is observational only. `events.tokens` retains task usage and
-`capacity` retains short-term/weekly samples and reset timestamps when supplied.
-Use `estimated_agent_usage` from `history.emit` to split task deltas across
-known sessions; its output explicitly labels estimates or unavailable values.
+`agent_usage` persists per-session counter deltas. A run link is set only when
+exactly one run maps to the session; ambiguous and unrelated runs are never
+guessed. Replayed cumulative counters do not add usage twice. Missing counters
+are labeled unavailable. Hold records retain `actor_id` when supplied.
+`capacity` retains short-term/weekly samples and reset timestamps when exposed.
 Elapsed time is derived from observed start and terminal timestamps. This
 collector does not call workers, change holds, terminate sessions or require
 dashboard availability for execution.
