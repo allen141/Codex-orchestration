@@ -85,6 +85,26 @@ class EventsTest(unittest.TestCase):
             self.assertEqual(db.execute("select lifecycle_status from session_status where session='cli'").fetchone()[0], "terminated")
             db.close()
 
+    def test_coordinator_snapshot_projects_current_queue_and_issue_status(self):
+        from history.events import orchestration
+        with tempfile.TemporaryDirectory() as tmp:
+            db = connect(Path(tmp) / "db.sqlite")
+            db.execute("INSERT INTO sources(source,kind,checked) VALUES('coordinator','snapshot','now')")
+            fixture = {"project":"example/repo", "queue":[
+                {"issue":8,"state":"queued","role":"implementer"},
+                {"issue":9,"state":"queued","role":"reviewer"}],
+                "issue_records":[{"project":"example/repo","issue":8,"state":"blocked",
+                    "blocker":{"state":"blocked","cause":"ci"},
+                    "decision":{"state":"pending"}, "review":{"state":"completed","role":"reviewer"},
+                    "ci":{"state":"failure","sha":"abcdef1234567"},
+                    "deployment":{"state":"unknown"}}],
+                "merge_holds":{"example/repo":"release"}}
+            orchestration(db, "coordinator", "snapshot", fixture, fallback="2026-03-01T00:00:00Z")
+            self.assertEqual([tuple(x) for x in db.execute("SELECT issue,queue_position,state FROM events WHERE kind='queue' ORDER BY queue_position")], [(8,0,'queued'),(9,1,'queued')])
+            self.assertEqual({x[0] for x in db.execute("SELECT kind FROM events WHERE issue=8")}, {'snapshot','blocker','decision','review','ci','deployment','queue'})
+            self.assertTrue(db.execute("SELECT 1 FROM holds WHERE kind='merge' AND active=1").fetchone())
+            db.close()
+
     def test_safe_branch_evidence_is_projected_and_invalid_refs_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = connect(Path(tmp) / "db.sqlite")

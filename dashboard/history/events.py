@@ -19,7 +19,7 @@ def event_kind(data):
     if value in ("hold_start", "hold_started", "hold_end", "hold_ended",
                  "launch_requested", "launch_confirmed", "launch_failed", "retry",
                  "queued", "started", "completed", "failed", "verified", "capacity",
-                 "dispatch", "review", "merge", "ci", "post_merge", "blocked", "queue",
+                 "dispatch", "review", "review_completed", "merge", "merged", "ci", "deployment", "deploy", "post_merge", "post_merge_verified", "blocked", "blocker", "decision", "queue", "worker_completed",
                  "implementation", "test", "independent_review", "post_merge_verification",
                  "blocker", "capacity"):
         return value
@@ -102,6 +102,7 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
         sha=first(data, sha, "commit", "head", "local_commit", "remote_commit",
                   "observed_head", "git_sha", "merge_commit"),
         branch=first(data, branch_name, "branch", "head_ref", "branch_name"),
+        queue_position=first(data, number, "queue_position", "position", "order"),
         session=(first(data, identifier, "worker_session_id", "thread_id")
                  if run and ("worker_session_id" in data or "thread_id" in data) else session),
         observer_session=observer if observer != session else None,
@@ -195,12 +196,57 @@ def refresh_usage(db, session):
 def orchestration(db, source, origin, data, fallback=None):
     worker = obj(data.get("worker"))
     parent = record(db, source, origin, data, at=fallback, context={"project": project_of(worker)})
+    # A typed snapshot marker makes an empty queue distinguishable from missing evidence.
+    if isinstance(data.get("queue"), list):
+        record(db, source, "coordinator", {"project": project_of(data) or project_of(worker), "state": "observed"},
+               kind="queue_snapshot", context=parent, at=parent["at"])
+    # Preserve the persisted coordinator queue sequence as typed observations.
+    for position, item in enumerate(items(data.get("queue"))):
+        queued = dict(item) if isinstance(item, dict) else {"issue": item}
+        queued.setdefault("queue_position", position)
+        queued.setdefault("state", "queued")
+        record(db, source, "coordinator", queued, kind="queue", context=parent, at=parent["at"])
+    records = data.get("issue_records")
+    if isinstance(records, dict):
+        issue_records = []
+        for key, value in records.items():
+            child = dict(obj(value))
+            if type(key) is int or (isinstance(key, str) and key.isdigit()): child.setdefault("issue", int(key))
+            elif isinstance(key, str) and "#" in key:
+                repo, number = key.rsplit("#", 1)
+                if number.isdigit(): child.setdefault("project", repo); child.setdefault("issue", int(number))
+            issue_records.append(child)
+    else: issue_records = items(records)
+    status_fields = {"blocker": "blocker", "blocked": "blocker", "decision": "decision",
+                     "review": "review", "review_status": "review", "independent_review": "independent_review",
+                     "ci": "ci", "ci_status": "ci", "deployment": "deployment", "deployment_status": "deployment",
+                     "post_merge": "post_merge", "post_merge_verified": "post_merge_verified",
+                     "worker": "worker", "worker_status": "worker", "worker_completed": "worker_completed"}
+    for child_value in issue_records:
+        child = obj(child_value)
+        if not child: continue
+        context = dict(parent)
+        child_project = project_of(child) or project_of(data) or project_of(worker)
+        child_issue = child.get("issue") or child.get("number")
+        if child_project: context["project"] = child_project
+        if type(child_issue) is int: context["issue"] = child_issue
+        record(db, source, "coordinator", child, kind="snapshot", context=context, at=parent["at"])
+        for field, event_kind in status_fields.items():
+            value = child.get(field)
+            if value is None: continue
+            observation = dict(value) if isinstance(value, dict) else {"state": ("blocked" if value is True else "clear" if value is False else value)}
+            observation.setdefault("project", child_project)
+            observation.setdefault("issue", child_issue)
+            record(db, source, "coordinator", observation, kind=event_kind, context=context, at=parent["at"])
+        for name in ("worker", "active_worker", "worker_history", "new_worker_threads"):
+            value = child.get(name)
+            for nested in items(value) or [value]:
+                if obj(nested): record(db, source, "worker", nested, context=context, at=parent["at"])
     for name in ("worker", "active_worker", "current_review", "review", "worker_history",
                  "review_history", "new_worker_threads"):
         value = data.get(name)
         for child in items(value) or [value]:
-            if obj(child):
-                record(db, source, "worker", child, kind=name, context=parent, at=parent["at"])
+            if obj(child): record(db, source, "worker", child, kind=name, context=parent, at=parent["at"])
     for name in ("reviewer_session_id", "coordinator_session_id", "previous_session_id", "session_id"):
         session = identifier(data.get(name))
         if session and session != parent["session"]:

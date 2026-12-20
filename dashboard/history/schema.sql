@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS sources (
 CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, at TEXT, origin TEXT NOT NULL,
     event_id TEXT, project TEXT, issue INTEGER, revision INTEGER, pr INTEGER,
-    sha TEXT, branch TEXT, session TEXT, observer_session TEXT, run_id TEXT, attempt INTEGER,
+    sha TEXT, branch TEXT, queue_position INTEGER, session TEXT, observer_session TEXT, run_id TEXT, attempt INTEGER,
     role TEXT, model TEXT, effort TEXT, previous TEXT, state TEXT,
     launcher_type TEXT, launcher_id TEXT, parent_run_id TEXT,
     launched_at TEXT, retry_of TEXT, parent_session TEXT,
