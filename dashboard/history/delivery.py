@@ -52,6 +52,22 @@ def _event_scope_clause(project=None, issue=None, alias="e"):
     return "1=1", []
 
 
+def _dedupe_review_outcomes(rows):
+    seen, result = set(), []
+    for row in rows:
+        if row.get("kind") == "observation" and row.get("role") == "independent_review":
+            state = (row.get("state") or "").lower()
+            if any(state.endswith(suffix) for suffix in ("_approved", "_changes_requested")):
+                identity = row.get("session") or row.get("observer_session") or row.get("run_id") or row.get("event_id") or row.get("id")
+                key = ("review", row.get("project"), row.get("issue"), identity,
+                       row.get("attempt"), row.get("sha"), state.rsplit("_", 1)[-1])
+                if key in seen:
+                    continue
+                seen.add(key)
+        result.append(row)
+    return result
+
+
 def _where(start, end, project=None, role=None, model=None, alias=""):
     col = lambda name: (alias + "." if alias else "") + name
     clauses, args = [], []
@@ -105,7 +121,10 @@ OUTCOME_SQL = """(
     OR (kind='observation' AND
       (lower(state) GLOB 'd[0-9]*_verified*' OR lower(state) GLOB 'repair[0-9]*_verified*' OR
        lower(state) GLOB 'review_*_approved' OR lower(state) GLOB 'review_*_changes_requested' OR
-       lower(state) IN ('review_approved','review_changes_requested','review_change_requested','review_request_changes')))
+       lower(state) IN ('review_approved','review_changes_requested','review_change_requested','review_request_changes') OR
+       (lower(role)='independent_review' AND
+        (lower(state) GLOB 'd[0-9]*_approved' OR lower(state) GLOB 'd[0-9]*_changes_requested' OR
+         lower(state) GLOB 'repair[0-9]*_approved' OR lower(state) GLOB 'repair[0-9]*_changes_requested'))))
     OR (kind IN ('review','review_completed','review_outcome','review_result','review_approved',
                  'review_changes_requested','independent_review') AND
       (lower(state) IN ('approved','approve','accepted','changes_requested','change_requested','request_changes') OR
@@ -132,6 +151,9 @@ def delivery(select, *, start=None, end=None, project=None, role=None, model=Non
     outcome_count = select("SELECT count(*) AS n FROM events WHERE " + where + " AND " + outcome_sql, args)[0]["n"]
     outcomes = select("SELECT " + EVENT_COLUMNS + " FROM events WHERE " + where + " AND " + outcome_sql +
                       " ORDER BY datetime(at) DESC,id DESC LIMIT 2000", args)
+    outcomes = _dedupe_review_outcomes(outcomes)
+    if outcome_count <= 2000:
+        outcome_count = len(outcomes)
     remaining = max(0, 2000 - len(outcomes))
     other_events = []
     if remaining:

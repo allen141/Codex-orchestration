@@ -151,7 +151,8 @@ export function reviewOutcomes(events = []) {
     const state = normalizedState(event.state);
     const role = normalizedState(event.role);
     const legacyState = /^review_(?:completed_)?(?:approved|changes_requested|change_requested|request_changes)$/.test(state);
-    const reviewEvidence = REVIEW_KINDS.has(kind) || (kind === 'observation' && (legacyState || ['reviewer', 'independent_reviewer', 'review'].includes(role)));
+    const reviewEvidence = REVIEW_KINDS.has(kind) || (kind === 'observation' &&
+      (legacyState || ['reviewer', 'independent_reviewer', 'independent_review', 'review'].includes(role)));
     if (!reviewEvidence) continue;
     const outcome = ['approved', 'approve', 'accepted'].includes(state) || /(?:^|_)approved$/.test(state)
       ? 'approved'
@@ -159,8 +160,10 @@ export function reviewOutcomes(events = []) {
         ? 'changes_requested' : null;
     if (!outcome) continue;
     const scope = `${canonicalProject(event.project || '')}\u0000${event.issue ?? ''}`;
-    const identity = event.run_id || event.session || event.observer_session || 'unidentified-review';
-    const key = `${scope}\u0000${identity}\u0000${outcome}`;
+    const identity = event.session || event.observer_session || event.run_id || 'unidentified-review';
+    const attempt = event.attempt ?? '';
+    const changedHead = event.sha || event.revision || '';
+    const key = `${scope}\u0000${identity}\u0000${attempt}\u0000${changedHead}\u0000${outcome}`;
     if (seen.has(key)) continue;
     seen.add(key);
     counts.set(outcome, (counts.get(outcome) || 0) + 1);

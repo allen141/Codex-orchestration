@@ -135,3 +135,22 @@ test('blocked time is clipped to the selected half-open range and merges overlap
   ], Date.parse('2026-12-21T00:00:00Z'), start, end), 0);
   assert.equal(blockedDuration([{started_at: null, ended_at: end}], Date.parse('2026-12-21T00:00:00Z'), start, end), null);
 });
+
+test('actual independent-review observations count four approvals and eight requests once', () => {
+  const attempts = [
+    [1, 1, 'changes_requested'], [1, 2, 'approved'], [2, 2, 'changes_requested'], [2, 3, 'changes_requested'],
+    [2, 4, 'changes_requested'], [2, 5, 'approved'], [3, 3, 'changes_requested'], [3, 4, 'changes_requested'],
+    [3, 5, 'approved'], [13, 1, 'changes_requested'], [13, 3, 'changes_requested'], [13, 4, 'approved'],
+  ];
+  const events = attempts.map(([issue, attempt, verdict], index) => ({
+    id: `e${index}`, kind: 'observation', origin: 'log', role: 'independent_review',
+    state: issue === 13 ? `repair13_${verdict}` : `D${String(issue).padStart(2, '0')}_${verdict}`,
+    project: 'allen141/Codex-orchestration', issue, attempt, sha: `head-${issue}-${attempt}`,
+    session: `reviewer-${issue}`, run_id: `run-${index}`,
+  }));
+  events.push({...events[0], id: 'repeat-status', run_id: 'coordinator-repeat'});
+  events.push({...events[5], id: 'typed-d02-repeat', kind: 'review_completed', state: 'approved'});
+  events.push({...events[0], id: 'snapshot', origin: 'snapshot', state: 'D01_approved'});
+  events.push({...events[0], id: 'preparing', state: 'preparing'});
+  assert.deepEqual(reviewOutcomes(events), [['approved', 4], ['changes_requested', 8]]);
+});

@@ -183,6 +183,37 @@ class DeliveryHistoryTests(unittest.TestCase):
         self.assertEqual(payload["coverage"]["events"]["complete"], False)
         self.assertEqual(payload["coverage"]["outcomes"], {"total": 3, "returned": 3, "complete": True})
 
+    def test_actual_independent_review_observations_survive_priority_and_scope(self):
+        db = connect(api.DB)
+        rows = [
+            (f'review-{i}', f'D{project}_', project, issue, attempt, f'sha-{project}-{attempt}', f'reviewer-{project}')
+            for i, (project, issue, attempt) in enumerate([
+                ('01', 1, 1), ('01', 1, 2), ('02', 2, 2), ('02', 2, 3), ('02', 2, 4), ('02', 2, 5),
+                ('03', 3, 3), ('03', 3, 4), ('03', 3, 5), ('13', 13, 1), ('13', 13, 3), ('13', 13, 4),
+            ])
+        ]
+        verdicts = ['changes_requested', 'approved', 'changes_requested', 'changes_requested', 'changes_requested', 'approved',
+                    'changes_requested', 'changes_requested', 'approved', 'changes_requested', 'changes_requested', 'approved']
+        with db:
+            for i, ((event_id, prefix, _project, issue, attempt, sha, session), verdict) in enumerate(zip(rows, verdicts)):
+                state = f'{prefix}{verdict}' if prefix.startswith('D') else f'repair13_{verdict}'
+                db.execute("INSERT INTO events(id,kind,at,origin,project,issue,attempt,sha,session,run_id,role,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (event_id, 'observation', f'2026-12-18T10:{i:02d}:00Z', 'log', 'allen141/Codex-orchestration', issue, attempt, sha, session, f'run-{i}', 'independent_review', state))
+            db.execute("INSERT INTO events(id,kind,at,origin,project,issue,attempt,sha,session,run_id,role,state) VALUES('review-repeat','observation','2026-12-18T11:00:00Z','log','allen141/Codex-orchestration',1,1,'sha-01-1','reviewer-01','repeat-run','independent_review','D01_changes_requested')")
+            db.execute("INSERT INTO events(id,kind,at,origin,project,issue,role,state) VALUES('review-preparing','observation','2026-12-18T11:01:00Z','log','allen141/Codex-orchestration',1,'independent_review','preparing')")
+            db.execute("INSERT INTO events(id,kind,at,origin,project,issue,role,state) VALUES('review-snapshot','observation','2026-12-18T11:02:00Z','snapshot','allen141/Codex-orchestration',1,'independent_review','D01_approved')")
+            db.executemany("INSERT INTO events(id,kind,at,origin,project,session,state) VALUES(?, 'task_started',?,'rollout','busy','later','started')",
+                           [(f'review-noise-{i}', f'2026-12-18T12:{i % 60:02d}:00Z') for i in range(2200)])
+        db.close()
+        params = {"start": "2026-12-18T00:00:00Z", "end": "2026-12-19T00:00:00Z",
+                  "project": "codex_orchestration", "role": "independent_review"}
+        filtered = self.client.get("/api/history/delivery", params=params).json()
+        self.assertEqual(filtered["coverage"]["outcomes"], {"total": 12, "returned": 12, "complete": True})
+        self.assertEqual(len([e for e in filtered["events"] if e["role"] == "independent_review" and e["origin"] == "log" and e["state"] not in ('preparing',)]), 12)
+        all_projects = self.client.get("/api/history/delivery", params={"start": params["start"], "end": params["end"]}).json()
+        self.assertGreaterEqual(all_projects["coverage"]["outcomes"]["total"], 12)
+        self.assertTrue(all_projects["coverage"]["outcomes"]["complete"])
+
 
 if __name__ == "__main__":
     unittest.main()
