@@ -185,3 +185,36 @@ Uvicorn worker, a single 300-second collector schedule and bounded query output;
 measure idle RSS and CPU on the target Unraid host before rollout. The target
 remains below 256 MB RAM. Roll back by restoring the previously running image
 SHA with Compose and check `/health`; keep the same SSD data directory.
+
+### Sanitized source projection and host updater
+
+Do not mount `/mnt/user/codex-storage/state`, artifact trees, or either Codex
+home into the dashboard container. Run `deploy/project-loop.sh` as a trusted
+host account with read access to the configured D01 inputs. Its root-owned JSON
+configuration is passed to `project_sources.py` and names the state and
+artifact paths plus both `home` and `docker_home` sources for every configured
+Codex home, and GitHub snapshot inputs when present. The existing D01 collector
+keeps its structured allowlist: no transcripts, prompts, tool outputs,
+credentials or path text enter the projection. The bridge retains a private
+checkpoint SQLite file and publishes a sanitized SQLite snapshot every
+20 seconds. Errors leave the previous snapshot intact. Bind only the dedicated
+projection directory read-only at `/projection`; never bind any original input
+tree. Make the published snapshot readable by UID 10001 and keep the checkpoint
+private to the host projector.
+
+The projector config must include `database` (the published file path),
+`state`, `artifacts`, and arrays `home`, `docker_home`, and `github`. Protect
+its location and source access with host permissions. Set `SOURCE_DB_DIR` to
+the directory containing the published `history.sqlite`. Set
+`DASHBOARD_DB_DIR` to a pre-created directory writable by UID 10001. Set
+`DASHBOARD_BIND` to the chosen private `br0` address and `DASHBOARD_PORT` to a
+free host port; there are intentionally no guessed network defaults.
+
+Install `deploy/update.sh` as a separate host service with a read-only GitHub
+Actions metadata token file, GHCR pull credentials, the operator Compose
+project and a private health URL. It selects the newest successful Dashboard
+workflow run for a push to `main`, deploys the SHA image by digest, checks
+health, and attempts to restore the prior image if deployment or health fails.
+`DRY_RUN=1` prints the verified candidate without changing containers. This
+host automation is code only; installation and live verification remain with
+the rollout owner.

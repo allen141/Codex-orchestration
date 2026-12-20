@@ -39,20 +39,22 @@ jobs:
             python -m pip install -r requirements.txt
           fi
           python -m unittest discover -s tests -v
+          export DASHBOARD_BIND=127.0.0.1 DASHBOARD_PORT=18080 SOURCE_DB_DIR=/tmp/projection DASHBOARD_DB_DIR=/tmp/dashboard-db GITHUB_TOKEN_FILE=/dev/null
           if [[ -f compose.yaml || -f compose.yml || -f docker-compose.yml || -f docker-compose.yaml ]]; then
             docker compose config --quiet
           fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: hashFiles('dashboard/package.json') != ''
+        if: hashFiles('dashboard/ui/package.json') != ''
         with:
           node-version: '22'
           package-manager-cache: false
       - name: Run the dashboard UI tests
-        if: hashFiles('dashboard/package.json') != ''
-        working-directory: dashboard
+        if: hashFiles('dashboard/ui/package.json') != ''
+        working-directory: dashboard/ui
         run: |
           npm ci
           npm test
+          npm run build
 
   dashboard-image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

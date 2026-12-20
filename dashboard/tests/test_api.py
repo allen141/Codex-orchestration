@@ -3,14 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-try:
-    from fastapi.testclient import TestClient
-    import api
-except ImportError:
-    TestClient = None
+from fastapi.testclient import TestClient
+import api
 
 
-@unittest.skipIf(TestClient is None, "install dashboard requirements")
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -31,5 +27,9 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/state?project=example/repo').json()[0]['issue'], 3)
         self.assertEqual(self.client.get('/api/state?project=else/repo').json(), [])
         self.assertEqual(self.client.get('/api/refresh').status_code, 200)
+        self.assertEqual(self.client.get('/api/history?feature=unrelated').json(), [])
+        self.assertEqual(self.client.get('/api/agents?project=else/repo').json(), [])
+        self.assertEqual(self.client.get('/api/freshness').status_code, 200)
+        self.assertEqual(self.client.get('/api/capacity?project=example/repo').json()['samples'], [])
 
 if __name__ == '__main__': unittest.main()

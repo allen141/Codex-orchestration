@@ -1,24 +1,23 @@
 services:
   dashboard:
     build: .
+    image: ${DASHBOARD_IMAGE:-ghcr.io/allen141/codex-dashboard:local}
     container_name: codex-dashboard
     restart: unless-stopped
     ports:
-      - "${DASHBOARD_BIND:-192.168.1.10}:8080:8080"
+      - "${DASHBOARD_BIND:?set private br0 address}:${DASHBOARD_PORT:?set unused host port}:8080"
     environment:
       DASHBOARD_DB: /data/history.sqlite
-      DASHBOARD_STATE: /inputs/state
-      DASHBOARD_ARTIFACTS: /inputs/artifacts
+      DASHBOARD_SOURCE_DB: /projection/history.sqlite
       GITHUB_REPOS: ${GITHUB_REPOS:-}
-      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_TOKEN_FILE: /run/secrets/github_token
+    secrets:
+      - source: github_token
+        target: github_token
     volumes:
       - type: bind
-        source: ${STATE_PATH:-/mnt/user/codex-storage/state}
-        target: /inputs/state
-        read_only: true
-      - type: bind
-        source: ${ARTIFACTS_PATH:-/mnt/user/codex-storage/artifacts}
-        target: /inputs/artifacts
+        source: ${SOURCE_DB_DIR:?set sanitized projection directory}
+        target: /projection
         read_only: true
       - type: bind
         source: ${DASHBOARD_DB_DIR:-/mnt/cache/appdata/codex-dashboard}
@@ -33,3 +32,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+
+secrets:
+  github_token:
+    file: ${GITHUB_TOKEN_FILE:-/dev/null}
