@@ -109,16 +109,16 @@ Give each attempt a new `run_id`; set `retry_of`, `attempt`, direct
 Never rewrite launcher evidence when a replacement coordinator takes over.
 
 ```python
-from history.emit import emit, launch_event, milestone
+from history.emit import emit_best_effort, launch_event, milestone
 
 log = "/artifacts/orchestration-current.jsonl"
-emit(log, launch_event("launch_requested", run_id="run-17", role="implementer",
+emit_best_effort(log, launch_event("launch_requested", run_id="run-17", role="implementer",
      actor_type="coordinator", actor_id="coord-2", attempt=1,
      project="owner/repo", issue=2, feature_ids=["dashboard"]))
-emit(log, launch_event("launch_confirmed", run_id="run-17", role="implementer",
+emit_best_effort(log, launch_event("launch_confirmed", run_id="run-17", role="implementer",
      actor_type="coordinator", actor_id="coord-2", attempt=1,
      project="owner/repo", issue=2, session_id="thread-17"))
-emit(log, milestone("independent_review", state="started", run_id="review-3",
+emit_best_effort(log, milestone("independent_review", state="started", run_id="review-3",
      project="owner/repo", issue=2))
 ```
 

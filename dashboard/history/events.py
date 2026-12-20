@@ -150,6 +150,7 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
         """, row)
         if session:
             db.execute("INSERT OR IGNORE INTO run_sessions VALUES(?,?)", (run, session))
+            refresh_usage(db, session)
     if session:
         db.execute("""
             INSERT INTO sessions VALUES(:session,:channel,:parent_session,:created,:at)
@@ -162,16 +163,32 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
         """, dict(row, created=timestamp(data.get("created_at")) or
                   (at if kind == "session_meta" else None)))
         if kind == "token_count":
-            prior = db.execute("SELECT tokens FROM events WHERE session=? AND kind='token_count' "
-                               "AND at<=? AND id<>? ORDER BY at DESC,rowid DESC LIMIT 1",
-                               (session, at, key)).fetchone()
-            previous = prior[0] if prior else 0
-            delta = max(0, row["tokens"] - previous) if row["tokens"] is not None else None
-            mapping = db.execute("SELECT run_id FROM run_sessions WHERE session=?", (session,)).fetchall()
-            run_id = mapping[0][0] if len(mapping) == 1 else None
-            db.execute("INSERT OR IGNORE INTO agent_usage VALUES(?,?,?,?,?,?)",
-                       (key, session, run_id, delta, "estimate" if delta is not None else "unavailable", key))
+            refresh_usage(db, session)
     return row
+
+
+def refresh_usage(db, session):
+    """Rebuild one session's deltas in event-time order, safe for replay/late records."""
+    rows = db.execute("SELECT id,tokens FROM events WHERE session=? AND kind='token_count' "
+                      "AND at IS NOT NULL ORDER BY at,rowid", (session,)).fetchall()
+    previous = None
+    mapping = db.execute("SELECT run_id FROM run_sessions WHERE session=?", (session,)).fetchall()
+    run_id = mapping[0][0] if len(mapping) == 1 else None
+    for event, total in rows:
+        if total is None:
+            delta, measurement = None, "unavailable"
+        elif previous is None:
+            delta, measurement = total, "estimate"
+            previous = total
+        elif total < previous:
+            # Counter reset: the new cumulative value begins a fresh segment.
+            delta, measurement, previous = total, "estimate", total
+        else:
+            delta, measurement, previous = total - previous, "estimate", total
+        db.execute("INSERT INTO agent_usage VALUES(?,?,?,?,?,?) "
+                   "ON CONFLICT(event,session) DO UPDATE SET run_id=excluded.run_id, "
+                   "tokens=excluded.tokens,measurement=excluded.measurement,source_event=excluded.source_event",
+                   (event, session, run_id, delta, measurement, event))
 
 
 def orchestration(db, source, origin, data, fallback=None):

@@ -1,10 +1,12 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from history.collector import connect, reconcile
-from history.emit import emit, launch_event
+from history.emit import emit, emit_best_effort, launch_event, milestone
+from history.events import record
 
 
 class EventsTest(unittest.TestCase):
@@ -39,6 +41,48 @@ class EventsTest(unittest.TestCase):
             self.assertEqual(db.execute("select tokens from events where kind='token_count'").fetchone()[0], 42)
             self.assertEqual(tuple(db.execute("select sum(tokens),min(measurement) from agent_usage where session='thread'").fetchone()), (65, "estimate"))
             self.assertEqual(db.execute("select lifecycle_status from session_status where session='thread'").fetchone()[0], "terminated")
+            db.close()
+
+    def test_usage_null_out_of_order_replay_and_late_mapping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = connect(Path(tmp) / "db.sqlite")
+            db.execute("insert into sources(source,kind,checked) values('source','log','now')")
+            for eid, at, tokens in (("later", 200, 20), ("null", 100, None), ("earlier", 150, 10)):
+                record(db, "source", "log", {"event_id":eid,"event":"token_count","session_id":"s","tokens_used":tokens,"time":at}, kind="token_count")
+            self.assertEqual(tuple(db.execute("select sum(tokens),count(*) from agent_usage where session='s'").fetchone()), (20, 3))
+            record(db, "source", "log", {"event_id":"run","run_id":"r","session_id":"s"})
+            self.assertEqual(db.execute("select count(distinct run_id) from agent_usage where session='s'").fetchone()[0], 1)
+            record(db, "source", "log", {"event_id":"later","event":"token_count","session_id":"s","tokens_used":20,"time":200}, kind="token_count")
+            self.assertEqual(db.execute("select sum(tokens) from agent_usage where session='s'").fetchone()[0], 20)
+            db.close()
+
+    def test_session_status_boundary_resume_identity_and_failure_safe_emit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state, logs, home, docker = [root / x for x in ("state", "logs", "home", "docker")]
+            for path in (state, logs, home, docker): path.mkdir()
+            stream = logs / "orchestration-status.jsonl"
+            emit_best_effort(root / "absent" / "never", launch_event("launch_failed", run_id="bad", role="worker"))
+            emit(stream, milestone("test", actor_id="coord", task_id="task-safe", project="repo", issue=2))
+            session_dir = home / "sessions" / "2026" / "01"
+            session_dir.mkdir(parents=True)
+            path = session_dir / "sessions.jsonl"
+            now = datetime.now(timezone.utc)
+            at = lambda delta: (now + timedelta(seconds=delta)).isoformat()
+            rows = [
+                {"timestamp":at(-300),"type":"session_meta","payload":{"id":"cli","source":"cli","model":"m"}},
+                {"timestamp":at(-300),"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}},
+                {"timestamp":at(-299),"type":"event_msg","payload":{"type":"task_complete"}},
+                {"timestamp":at(-10),"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-2"}},
+                {"timestamp":at(-1),"type":"event_msg","payload":{"type":"task_complete"}},
+                {"timestamp":at(-1),"type":"session_meta","payload":{"id":"ide","source":"vscode","model":"m"}},
+            ]
+            path.write_text("".join(json.dumps(x)+"\n" for x in rows))
+            db = connect(root / "db.sqlite")
+            self.assertEqual(reconcile(db, state, logs, [home], [docker]), 0)
+            self.assertEqual(db.execute("select channel from sessions where session='ide'").fetchone()[0], "ide")
+            self.assertEqual(db.execute("select count(*) from events where event_id='turn-2'").fetchone()[0], 1)
+            self.assertEqual(db.execute("select lifecycle_status from session_status where session='cli'").fetchone()[0], "terminated")
             db.close()
 
 

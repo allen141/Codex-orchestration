@@ -25,12 +25,21 @@ def emit(path, event, **context):
     return record["event_id"]
 
 
+def emit_best_effort(path, event, **context):
+    """Non-blocking integration contract: evidence failure never fails orchestration."""
+    try:
+        return emit(path, event, **context)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def launch_event(kind, *, run_id, role, actor_type="unknown", actor_id=None,
                  attempt=1, parent_run_id=None, retry_of=None, **context):
     """Build launch lifecycle evidence without inferring launcher relationships."""
     if kind not in ("launch_requested", "launch_confirmed", "launch_failed", "completed", "failed"):
         raise ValueError("unsupported launch lifecycle event")
-    return dict(event=kind, run_id=run_id, role=role, launcher_type=actor_type,
+    return dict(event=kind, run_id=run_id, role=role, launched_at=context.get("launched_at") or
+                datetime.now(timezone.utc).isoformat(), launcher_type=actor_type,
                 launcher_id=actor_id, attempt=attempt, parent_run_id=parent_run_id,
                 retry_of=retry_of, **context)
 

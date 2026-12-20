@@ -66,10 +66,10 @@ WITH activity AS (
 )
 SELECT s.session, s.channel, s.parent_session, s.last_activity,
        CASE WHEN a.boundary IN ('task_complete','turn_aborted') THEN 'terminated'
-            WHEN a.boundary='task_started' AND a.last_observed < strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-5 minutes') THEN 'potentially_stalled'
+            WHEN a.boundary='task_started' AND a.last_observed <= strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-5 minutes') THEN 'potentially_stalled'
             WHEN a.boundary='task_started' THEN 'running'
             WHEN a.last_observed IS NULL THEN 'unknown'
-            WHEN a.last_observed < strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-5 minutes') THEN 'potentially_stalled'
+            WHEN a.last_observed <= strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-5 minutes') THEN 'potentially_stalled'
             ELSE 'unknown' END AS lifecycle_status,
        a.last_observed AS evidence_at
 FROM sessions s LEFT JOIN activity a ON a.session=s.session;
