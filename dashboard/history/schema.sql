@@ -1,0 +1,101 @@
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS sources (
+    source TEXT PRIMARY KEY, kind TEXT NOT NULL, checked TEXT NOT NULL,
+    succeeded TEXT, error TEXT, rejected INTEGER DEFAULT 0,
+    identity TEXT, size INTEGER, modified INTEGER, offset INTEGER,
+    anchor TEXT, session TEXT
+);
+CREATE TABLE IF NOT EXISTS events (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, at TEXT, origin TEXT NOT NULL,
+    event_id TEXT, project TEXT, issue INTEGER, revision INTEGER, pr INTEGER,
+    sha TEXT, session TEXT, observer_session TEXT, run_id TEXT, attempt INTEGER,
+    role TEXT, model TEXT, effort TEXT, previous TEXT, state TEXT,
+    launcher_type TEXT, launcher_id TEXT, parent_run_id TEXT,
+    launched_at TEXT, retry_of TEXT, parent_session TEXT,
+    channel TEXT, tokens INTEGER, archived INTEGER,
+    worker_limit INTEGER, reserve REAL, active_workers INTEGER
+);
+CREATE INDEX IF NOT EXISTS issue_history ON events(project, issue, at);
+CREATE INDEX IF NOT EXISTS agent_history ON events(run_id, at);
+CREATE INDEX IF NOT EXISTS session_history ON events(session, at);
+CREATE TABLE IF NOT EXISTS evidence (
+    event TEXT REFERENCES events, source TEXT REFERENCES sources,
+    PRIMARY KEY(event, source)
+);
+CREATE TABLE IF NOT EXISTS work (
+    event TEXT REFERENCES events, project TEXT, kind TEXT, value TEXT,
+    PRIMARY KEY(event, project, kind, value)
+);
+CREATE TABLE IF NOT EXISTS capacity (
+    event TEXT REFERENCES events, sampled_at TEXT, window TEXT, minutes INTEGER,
+    used REAL, remaining REAL, resets_at TEXT, reserve REAL,
+    PRIMARY KEY(event, window)
+);
+CREATE INDEX IF NOT EXISTS sample_time ON capacity(sampled_at);
+CREATE TABLE IF NOT EXISTS holds (
+    event TEXT REFERENCES events, kind TEXT, project TEXT, issue INTEGER,
+    active INTEGER, cause TEXT, actor TEXT, PRIMARY KEY(event, kind, project, issue)
+);
+-- Only explicit run identifiers belong here. Keep dangling edges as supplied.
+CREATE TABLE IF NOT EXISTS agent_runs (
+    run_id TEXT PRIMARY KEY, launcher_type TEXT, launcher_id TEXT,
+    parent_run_id TEXT, launched_at TEXT, retry_of TEXT, attempt INTEGER
+);
+CREATE TABLE IF NOT EXISTS run_sessions (
+    run_id TEXT REFERENCES agent_runs, session TEXT, PRIMARY KEY(run_id, session)
+);
+CREATE INDEX IF NOT EXISTS by_session ON run_sessions(session);
+CREATE TABLE IF NOT EXISTS sessions (
+    session TEXT PRIMARY KEY, channel TEXT, parent_session TEXT,
+    created_at TEXT, last_activity TEXT
+);
+-- Surface unassigned threads once, even when an explicit run arrives later.
+CREATE VIEW IF NOT EXISTS runs AS
+SELECT run_id, coalesce(launcher_type,'unknown') AS launcher_type, launcher_id,
+       parent_run_id, launched_at, retry_of, attempt, NULL AS standalone_session
+FROM agent_runs
+UNION ALL
+SELECT 'session:' || session, 'unknown', NULL, NULL, NULL, NULL, NULL, session
+FROM sessions s WHERE NOT EXISTS (SELECT 1 FROM run_sessions r WHERE r.session=s.session);
+CREATE VIEW IF NOT EXISTS run_work AS
+WITH mapping AS (
+    SELECT session, CASE WHEN count(*)=1 THEN min(run_id) END AS run_id
+    FROM run_sessions GROUP BY session
+)
+SELECT DISTINCT coalesce(e.run_id, r.run_id, 'session:' || e.session) AS run_id,
+       w.project, w.kind, w.value
+FROM work w JOIN events e ON e.id=w.event
+LEFT JOIN mapping r ON r.session=e.session AND e.run_id IS NULL
+WHERE e.run_id IS NOT NULL OR (e.session IS NOT NULL AND (r.session IS NULL OR r.run_id IS NOT NULL));
+
+CREATE VIEW IF NOT EXISTS job_state AS
+WITH ranked AS (
+    SELECT *, row_number() OVER (PARTITION BY project,issue ORDER BY at DESC,
+        (origin='snapshot') DESC, rowid DESC) AS position
+    FROM events WHERE state IS NOT NULL AND origin IN ('snapshot','log')
+)
+SELECT * FROM ranked WHERE position=1;
+CREATE VIEW IF NOT EXISTS hold_intervals AS
+WITH observations AS (
+    SELECT h.*, e.at, e.rowid AS seq, lag(active) OVER (
+        PARTITION BY h.kind,h.project,h.issue ORDER BY e.at,e.rowid) AS previous
+    FROM holds h JOIN events e ON h.event=e.id WHERE e.at IS NOT NULL
+), changes AS (
+    SELECT *, lead(at) OVER (
+        PARTITION BY kind,project,issue ORDER BY at,seq) AS ended_at
+    FROM observations WHERE previous IS NOT active
+)
+SELECT kind, nullif(project,'') AS project, nullif(issue,0) AS issue,
+       at AS started_at, ended_at, cause, actor, event
+FROM changes WHERE active=1;
+CREATE VIEW IF NOT EXISTS capacity_daily AS
+SELECT substr(sampled_at,1,10) AS day, window, minutes, count(*) AS observations,
+       min(used) AS minimum_used, max(used) AS peak_used
+FROM capacity WHERE sampled_at IS NOT NULL GROUP BY day,window,minutes;
+
+-- Authoritative metadata is independent of local orchestration observations.
+CREATE TABLE IF NOT EXISTS github (
+    project TEXT, kind TEXT, number INTEGER, state TEXT, updated_at TEXT,
+    milestone INTEGER, parent INTEGER, sha TEXT, conclusion TEXT, draft INTEGER,
+    PRIMARY KEY(project,kind,number)
+);

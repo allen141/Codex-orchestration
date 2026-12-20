@@ -1,0 +1,98 @@
+# Dashboard history collector
+
+Run from `dashboard/` with Python 3.8+ and SQLite 3.25+ (standard library).
+Use a dedicated database on local SSD, outside the input trees. Mount the input
+directories read-only. The collector has no orchestration, Docker or GitHub
+client and requires no credential files.
+
+```sh
+python -m history --database /data/history.sqlite \
+  --state /mnt/user/codex-storage/state \
+  --artifacts /mnt/user/codex-storage/artifacts \
+  --home /mnt/cache/.codex-remote/home \
+  --docker-home /mnt/cache/appdata/codex/worker-home
+```
+
+The output directory must already exist. Use `--once` for one pass (nonzero on
+source errors), or omit it to reconcile immediately and every 20 seconds.
+Repeat home options for other Codex homes on this host. Paths are resolved
+before discovery. The Docker designation identifies the configured worker home.
+Only one collector should own each output. Stop with Ctrl-C and restart with
+the same arguments. Run `python -m unittest tests.test_import` for the fixture suite.
+
+## Evidence and recovery
+
+* The collector scans `coordinator.json`, `<project>-<number>.json` and
+  `orchestration-*.jsonl`. Snapshots use file modification time if no recorded
+  time exists. Supply explicit event times as UTC ISO 8601 or Unix seconds or
+  milliseconds. Stored times are UTC. Use `event_id` to distinguish events with
+  identical structured fields. Replayed projections share one event with
+  source links in `evidence`.
+* Each home contributes `sessions/**/*.jsonl`, `archived_sessions/**/*.jsonl`
+  and optional `state_*.sqlite` thread and spawn metadata. Preserve the WAL and
+  shared-memory sidecars on read-only mounts. No title, prompt, tool output,
+  free-form event description, transcript or credential field is copied.
+  Session records are limited to metadata, turn context, task boundaries
+  and token counters. Use opaque identifiers and machine-readable tags only.
+* The first scan reads all available dates. Changed snapshots and indexes are
+  reprojected, including when the WAL changes. JSONL is append-only. Each
+  checkpoint commits with its records. The collector compares inode, size,
+  modification time and boundary fingerprints to detect replacement or
+  truncation. Replace a rewritten stream atomically, since edits confined to
+  the middle of an appended file can evade boundary checks. An incomplete
+  final line waits for more bytes. Malformed lines and lines over 8 MiB count
+  as rejected while later records remain readable.
+* `sources` tracks path hashes, checks, successes, errors, rejected lines and
+  offsets. A missing file remains listed, even after an archive move. Inspect
+  the new source and its evidence before interpreting a missing source as
+  lost history. No expiry or compaction deletes observations. A poll success
+  means the input was checked. Use event and GitHub update times for the age
+  of the underlying data.
+* `events` holds the full local history. `runs` combines explicit `run_id`
+  records with a `session:` fallback for otherwise unassigned sessions.
+  Direct `launcher_type` and `launcher_id`, `parent_run_id`, `launched_at`,
+  `retry_of` and `attempt` are independent fields. First known launch details
+  persist through handoffs. Parent and retry references need no existing
+  target. Session edges remain separate. Use `issues` and `features` arrays
+  with IDs or objects containing a project and number or ID. `run_work`
+  resolves session-only links when unambiguous. Ambiguous associations
+  remain on the original events in `work`.
+* `hold_intervals` orders explicit hold start/end events and boolean
+  dispatch/merge observations by evidence time. The first observed active
+  state may be later than the real start. Open intervals have no end.
+  Dispatch flags are global. For scoped events include the same project,
+  issue and `hold_type` on both boundaries. `capacity` retains every
+  observed window, including repeat readings at different times.
+  `capacity_daily` aggregates observations without removing detail.
+
+## GitHub metadata
+
+Pass one or more `--github /input/repository.json` files to import structured
+exports from a read-only synchronization process. The service and scheduled
+network fetch belong to D03. Each file supplies a `project` and any of
+`issues`, `milestones`, `prs` and `ci` as lists. Supply changed records,
+including closed items. Omission preserves prior rows. An invalid collection
+rolls back the file. The latest dated GitHub observation takes precedence
+over an older export. Local state changes never update the GitHub table.
+
+```json
+{
+  "project": "owner/repo",
+  "issues": [{"number": 1, "state": "open", "milestone": 2, "updated_at": "2026-01-01T00:00:00Z"}],
+  "milestones": [{"number": 2, "state": "open"}],
+  "prs": [{"number": 3, "state": "open", "head_sha": "abcdef0", "draft": true}],
+  "ci": [{"id": 4, "status": "completed", "head_sha": "abcdef0", "conclusion": "success"}]
+}
+```
+
+## Example queries
+
+```sql
+SELECT project, issue, revision, state, at FROM job_state;
+SELECT kind, project, issue, started_at, ended_at FROM hold_intervals;
+SELECT run_id, launcher_type, parent_run_id, retry_of FROM runs;
+SELECT * FROM run_work WHERE project='owner/repo' AND kind='issue' AND value='1';
+SELECT day, window, observations, peak_used FROM capacity_daily ORDER BY day;
+SELECT kind, checked, succeeded, error, rejected FROM sources WHERE error IS NOT NULL OR rejected>0;
+SELECT project, number, state, updated_at FROM github WHERE kind='issues';
+```
