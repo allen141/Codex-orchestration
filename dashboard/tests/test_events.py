@@ -85,5 +85,26 @@ class EventsTest(unittest.TestCase):
             self.assertEqual(db.execute("select lifecycle_status from session_status where session='cli'").fetchone()[0], "terminated")
             db.close()
 
+    def test_elapsed_pairs_by_session_turn_replays_and_upgrades_old_view(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "db.sqlite"
+            db = connect(path)
+            db.execute("insert into sources(source,kind,checked) values('s','log','now')")
+            # Deliberately record the terminal first: event time, turn and session govern the pair.
+            for eid, kind, at in (("end-1","task_complete",17),("start-1","task_started",1),
+                                  ("start-2","task_started",20)):
+                record(db,"s","rollout",{"event_id":"turn-1" if eid.endswith("1") else "turn-2",
+                    "session_id":"session-a","time":at},kind=kind,at=at)
+            record(db,"s","rollout",{"event_id":"turn-other","session_id":"session-b","time":1},kind="task_started",at=1)
+            self.assertEqual(tuple(db.execute("select elapsed_seconds,elapsed_status from task_elapsed where session='session-a' and turn_id='turn-1'").fetchone()), (16,"complete"))
+            self.assertEqual(tuple(db.execute("select latest_turn_id,elapsed_status from session_status where session='session-a'").fetchone()), ("turn-2","open"))
+            self.assertEqual(db.execute("select elapsed_status from session_status where session='session-b'").fetchone()[0], "open")
+            db.execute("drop view session_status")
+            db.execute("create view session_status as select session from sessions")
+            db.close()
+            db = connect(path)
+            self.assertIn("elapsed_seconds", [row[1] for row in db.execute("pragma table_info(session_status)")])
+            db.close()
+
 
 if __name__ == "__main__": unittest.main()

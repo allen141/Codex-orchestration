@@ -145,6 +145,9 @@ def discover(state, artifacts, homes, docker_homes, github):
 def connect(database):
     db = sqlite3.connect(database)
     db.row_factory = sqlite3.Row
+    # Refresh derived views when upgrading an existing D01/D02 database.
+    db.execute("DROP VIEW IF EXISTS session_status")
+    db.execute("DROP VIEW IF EXISTS task_elapsed")
     db.executescript(Path(__file__).with_name("schema.sql").read_text())
     return db
 

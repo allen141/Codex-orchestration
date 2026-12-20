@@ -55,6 +55,27 @@ CREATE TABLE IF NOT EXISTS sessions (
     session TEXT PRIMARY KEY, channel TEXT, parent_session TEXT,
     created_at TEXT, last_activity TEXT
 );
+-- Pair turns only within a session and only when a safe turn identifier exists.
+CREATE VIEW IF NOT EXISTS task_elapsed AS
+WITH starts AS (
+    SELECT session,event_id AS turn_id,at AS started_at,rowid AS seq
+    FROM events WHERE kind='task_started' AND session IS NOT NULL AND event_id IS NOT NULL AND at IS NOT NULL
+), paired AS (
+    SELECT s.session,s.turn_id,s.started_at,
+           (SELECT e.at FROM events e WHERE e.session=s.session AND e.event_id=s.turn_id
+            AND e.kind IN ('task_complete','turn_aborted') AND e.at>=s.started_at
+            ORDER BY e.at,e.rowid LIMIT 1) AS ended_at,
+           (SELECT max(e.at) FROM events e WHERE e.session=s.session) AS observed_at,
+           row_number() OVER (PARTITION BY s.session,s.turn_id ORDER BY s.started_at,s.seq) AS attempt
+    FROM starts s
+)
+SELECT session,turn_id,started_at,ended_at,
+       CASE WHEN ended_at IS NOT NULL THEN max(0,round((julianday(ended_at)-julianday(started_at))*86400))
+            WHEN observed_at IS NOT NULL THEN max(0,round((julianday(observed_at)-julianday(started_at))*86400))
+            ELSE NULL END AS elapsed_seconds,
+       CASE WHEN ended_at IS NOT NULL THEN 'complete' ELSE 'open' END AS elapsed_status
+FROM paired WHERE attempt=1;
+
 -- Derived lifecycle view: observation never signals or terminates a worker.
 CREATE VIEW IF NOT EXISTS session_status AS
 WITH activity AS (
@@ -71,7 +92,13 @@ SELECT s.session, s.channel, s.parent_session, s.last_activity,
             WHEN a.last_observed IS NULL THEN 'unknown'
             WHEN a.last_observed <= strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-5 minutes') THEN 'potentially_stalled'
             ELSE 'unknown' END AS lifecycle_status,
-       a.last_observed AS evidence_at
+       a.last_observed AS evidence_at,
+       (SELECT t.turn_id FROM task_elapsed t WHERE t.session=s.session
+        ORDER BY t.started_at DESC LIMIT 1) AS latest_turn_id,
+       (SELECT t.elapsed_seconds FROM task_elapsed t WHERE t.session=s.session
+        ORDER BY t.started_at DESC LIMIT 1) AS elapsed_seconds,
+       coalesce((SELECT t.elapsed_status FROM task_elapsed t WHERE t.session=s.session
+                 ORDER BY t.started_at DESC LIMIT 1),'unavailable') AS elapsed_status
 FROM sessions s LEFT JOIN activity a ON a.session=s.session;
 -- Surface unassigned threads once, even when an explicit run arrives later.
 CREATE VIEW IF NOT EXISTS runs AS

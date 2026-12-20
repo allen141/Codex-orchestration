@@ -130,12 +130,17 @@ exactly one run maps to the session; ambiguous and unrelated runs are never
 guessed. Replayed cumulative counters do not add usage twice. Missing counters
 are labeled unavailable. Hold records retain `actor_id` when supplied.
 `capacity` retains short-term/weekly samples and reset timestamps when exposed.
-Elapsed time is derived from observed start and terminal timestamps. This
+`task_elapsed` pairs `task_started` with `task_complete` or `turn_aborted` only
+when session and safe `turn_id` match. It exposes elapsed seconds, completion
+state, start and end; open turns use latest session evidence and report `open`.
+Turns without an ID remain explicitly unavailable instead of pairing unrelated
+work. This
 collector does not call workers, change holds, terminate sessions or require
 dashboard availability for execution.
 
 ```sql
 SELECT session, lifecycle_status, evidence_at FROM session_status;
+SELECT session, turn_id, elapsed_seconds, elapsed_status FROM task_elapsed;
 SELECT session, kind, at, tokens FROM events WHERE kind='token_count';
 SELECT window, sampled_at, used, resets_at FROM capacity ORDER BY sampled_at;
 ```
