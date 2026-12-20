@@ -22,6 +22,8 @@ class ApiTests(unittest.TestCase):
             db.execute("INSERT INTO work VALUES('synthetic','example/repo','feature','dash')")
             db.execute("INSERT INTO work VALUES('agent-a','example/repo','issue','8')")
             db.execute("INSERT INTO work VALUES('agent-b','other/repo','issue','8')")
+            db.execute("INSERT INTO work VALUES('agent-a','example/repo','feature','shared')")
+            db.execute("INSERT INTO work VALUES('agent-b','other/repo','feature','shared')")
             db.execute("INSERT INTO agent_runs(run_id) VALUES('run-a'),('run-b')")
         db.close()
         api.refresh.update(running=False,local_success=None,github_success=None,local_error=None,github_error=None,error=None)
@@ -43,6 +45,9 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(self.client.get('/api/capacity').json()['freshness']['stale'])
         self.assertEqual([x['project'] for x in api.state(feature='dash')], ['example/repo'])
         self.assertEqual([x['run_id'] for x in api.agents(project='example/repo',issue=8)], ['run-a'])
+        self.assertEqual([x['run_id'] for x in api.agents(project='example/repo',feature='shared')], ['run-a'])
+        self.assertEqual([x['run_id'] for x in api.agents(project='other/repo',feature='shared')], ['run-b'])
+        self.assertEqual(self.client.get('/api/agents?feature=shared').status_code, 422)
 
     def test_github_error_keeps_health_degraded_after_local_success(self):
         api.refresh.update(local_success=api.now(),github_success=api.now(),local_error=None,github_error='GitHub collection failed: HTTPError')

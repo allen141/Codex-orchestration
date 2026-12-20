@@ -1,9 +1,0 @@
-[Unit]
-Description=Poll protected-main dashboard releases
-[Timer]
-OnBootSec=2min
-OnUnitActiveSec=5min
-Persistent=true
-Unit=codex-dashboard-update.service
-[Install]
-WantedBy=timers.target

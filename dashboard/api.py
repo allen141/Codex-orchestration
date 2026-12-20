@@ -250,11 +250,14 @@ def agents(project: Optional[str] = None, feature: Optional[str] = None, issue: 
     mapped = {}
     for w in work: mapped.setdefault(w["run_id"], []).append(w)
     chosen = set()
-    feature_ids = {w["run_id"] for w in work if w["kind"] == "feature" and w["value"] == feature} if feature else None
+    if feature and not project:
+        raise HTTPException(status_code=422, detail="feature scope requires project")
     for r in runs:
         items = mapped.get(r["run_id"], [])
-        selected = [x for x in items if (not project or x["project"] == project) and (not issue or (x["kind"] == "issue" and x["value"] == str(issue)))]
-        if selected and (feature is None or r["run_id"] in feature_ids):
+        associated_project = [x for x in items if project is None or x["project"] == project]
+        has_feature = feature is None or any(x["kind"] == "feature" and x["value"] == feature for x in associated_project)
+        has_issue = issue is None or any(x["kind"] == "issue" and x["value"] == str(issue) for x in associated_project)
+        if has_feature and has_issue and associated_project:
             chosen.add(r["run_id"])
     by_id = {r["run_id"]:r for r in runs}
     context = set()

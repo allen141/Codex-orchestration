@@ -231,12 +231,40 @@ run `python -B -m unittest tests.test_deploy` from `dashboard/`; the tests mock
 GitHub, Compose and health responses and cover digest selection, successful
 health, rollback and first-deployment failure without starting a host service.
 
-Example systemd units are in `deploy/`. Install them only after creating the
-service accounts, granting the projector explicit read ACLs to configured D01
-sources and write access to the projection directory, and configuring
-root-owned `projector.env` and `deploy.env` files. The deployer account needs
-Docker host access and narrowly scoped read-only GitHub Actions artifact plus
-GHCR package access. The dashboard container itself receives neither host
-Docker access nor GitHub write credentials. The timer polls every five minutes;
-the projector service retries every twenty seconds and retains the previous
-projection when a scan fails.
+### Unraid startup, polling and shutdown
+
+Unraid uses the boot-time `/boot/config/go` hook and cron, not systemd. Copy
+`deploy/` to a persistent path such as
+`/mnt/user/codex-storage/projects/codex-orchestrator/dashboard/deploy`, create
+`/boot/config/codex-dashboard.env` with mode `0600`, and set its projector,
+projection, Compose and updater variables. Give the projector account explicit
+read ACLs to the D01 sources and write access to the projection directory.
+Give the deploy account Docker host access and narrowly scoped read-only GitHub
+Actions artifact and GHCR package access. Never grant the dashboard container
+host Docker access.
+
+Add these lines to `/boot/config/go` (adjust `DEPLOY` to the persistent path):
+
+```sh
+DEPLOY=/mnt/user/codex-storage/projects/codex-orchestrator/dashboard/deploy
+CODEX_DASHBOARD_CONFIG=/boot/config/codex-dashboard.env "$DEPLOY/unraid-dashboard.sh" start
+( crontab -l 2>/dev/null | grep -v 'unraid-dashboard.sh update-once' || true
+  echo "*/5 * * * * CODEX_DASHBOARD_CONFIG=/boot/config/codex-dashboard.env $DEPLOY/unraid-dashboard.sh update-once" ) | crontab -
+```
+
+The Compose container uses `restart: unless-stopped` for boot recovery. The
+runner starts the sanitized projector once, keeps its 20-second retry loop
+alive, and the cron entry polls protected-main releases every five minutes.
+Use the Unraid User Scripts plugin’s **At Stopping of Array** hook to run
+`CODEX_DASHBOARD_CONFIG=/boot/config/codex-dashboard.env $DEPLOY/unraid-dashboard.sh stop`.
+The `start` and `stop` commands are idempotent; stop sends TERM, waits for the
+projector loop, then removes its PID file. `status` reports runner state and
+`update-once` supports manual recovery. A transient projector error is logged
+and retried; the prior projection remains available. The updater’s synthetic
+tests cover release rollback and first-deploy cleanup.
+
+Synthetic runner verification is `python -B -m unittest tests.test_unraid_runner`
+from `dashboard/`; it checks repeat start, recovery after a projector failure,
+update hook invocation, clean stop and no post-stop polling. The host hook and
+Unraid plugin configuration are examples only and were not installed on a
+production host.
