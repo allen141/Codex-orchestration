@@ -73,8 +73,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@ca877d9245402d1537745e0e356eab47c3520991
+      - id: image
+        uses: docker/build-push-action@ca877d9245402d1537745e0e356eab47c3520991
         with:
           context: dashboard
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/codex-dashboard:${{ github.sha }}
+      - name: Record immutable release digest
+        run: printf '%s\n' '${{ steps.image.outputs.digest }}' > dashboard-image-digest.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dashboard-image-digest
+          path: dashboard-image-digest.txt
+          retention-days: 90

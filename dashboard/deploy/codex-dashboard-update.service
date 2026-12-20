@@ -1,0 +1,14 @@
+[Unit]
+Description=Deploy latest successful protected-main Codex dashboard image
+After=docker.service
+Requires=docker.service
+[Service]
+Type=oneshot
+User=codex-dashboard-deployer
+Group=docker
+EnvironmentFile=/etc/codex-dashboard/deploy.env
+ExecStart=/usr/local/lib/codex-dashboard/update.sh
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only

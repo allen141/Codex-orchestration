@@ -218,3 +218,25 @@ health, and attempts to restore the prior image if deployment or health fails.
 `DRY_RUN=1` prints the verified candidate without changing containers. This
 host automation is code only; installation and live verification remain with
 the rollout owner.
+
+### Synthetic end-to-end operator check
+
+Use disposable fixture directories and a private loopback bind in a test
+project. Run the projector with a fixture JSON config, then start the service
+with Compose and confirm `GET /health` becomes `200`, `GET /api/refresh`
+reports the local/GitHub timestamps, and `POST /api/refresh` queues only the
+two collection jobs. Stop with `docker compose stop dashboard`; the container
+receives SIGTERM and Uvicorn performs graceful shutdown. For updater checks,
+run `python -B -m unittest tests.test_deploy` from `dashboard/`; the tests mock
+GitHub, Compose and health responses and cover digest selection, successful
+health, rollback and first-deployment failure without starting a host service.
+
+Example systemd units are in `deploy/`. Install them only after creating the
+service accounts, granting the projector explicit read ACLs to configured D01
+sources and write access to the projection directory, and configuring
+root-owned `projector.env` and `deploy.env` files. The deployer account needs
+Docker host access and narrowly scoped read-only GitHub Actions artifact plus
+GHCR package access. The dashboard container itself receives neither host
+Docker access nor GitHub write credentials. The timer polls every five minutes;
+the projector service retries every twenty seconds and retains the previous
+projection when a scan fails.

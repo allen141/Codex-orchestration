@@ -1,0 +1,18 @@
+[Unit]
+Description=Publish sanitized Codex dashboard source projection
+After=local-fs.target
+[Service]
+Type=simple
+User=codex-dashboard-projector
+Group=codex-dashboard-projector
+EnvironmentFile=/etc/codex-dashboard/projector.env
+ExecStart=/usr/local/lib/codex-dashboard/project-loop.sh
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/mnt/cache/appdata/codex-dashboard/projection
+[Install]
+WantedBy=multi-user.target
