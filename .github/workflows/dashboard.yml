@@ -1,0 +1,54 @@
+name: Dashboard
+
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  dashboard-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check the project registry and release plan
+        run: |
+          git diff --check HEAD^ HEAD
+          python -m unittest discover -s tests -v
+      - name: Run the dashboard suites starting with D01
+        run: |
+          if [[ ! -d dashboard ]] && ! git cat-file -e HEAD^:dashboard 2>/dev/null; then
+            echo "Registration only. Dashboard code has not landed."
+            exit 0
+          fi
+          cd dashboard
+          test -s tests/test_import.py
+          if [[ -f requirements.txt ]]; then
+            python -m pip install -r requirements.txt
+          fi
+          python -m unittest discover -s tests -v
+          if [[ -f compose.yaml || -f compose.yml || -f docker-compose.yml || -f docker-compose.yaml ]]; then
+            docker compose config --quiet
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: hashFiles('dashboard/package.json') != ''
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Run the dashboard UI tests
+        if: hashFiles('dashboard/package.json') != ''
+        working-directory: dashboard
+        run: |
+          npm ci
+          npm test

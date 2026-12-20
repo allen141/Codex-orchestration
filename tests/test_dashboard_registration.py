@@ -1,0 +1,78 @@
+"""Check the registration and dependency order that drive dashboard dispatch."""
+
+import json
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+REGISTRY = json.loads((ROOT / "projects.json").read_text(encoding="utf-8"))
+REPOSITORY = "allen141/Codex-orchestration"
+
+
+class DashboardRegistration(unittest.TestCase):
+    def setUp(self):
+        projects = REGISTRY["projects"]
+        for field in ("id", "repository", "path"):
+            values = [p[field].casefold() for p in projects]
+            self.assertEqual(len(values), len(set(values)), f"Duplicate {field}")
+        self.project = next(p for p in projects if p["repository"] == REPOSITORY)
+
+    def test_delivery_gates(self):
+        project = self.project
+        self.assertEqual(project["default_branch"], "main")
+        self.assertEqual(project["ready_label"], "ready")
+        self.assertEqual(project["merge_owner"], "orchestrator")
+        self.assertIn("dashboard-tests", project["required_checks"])
+        self.assertTrue(project["review_required"])
+        self.assertEqual(project["review_policy"]["reviewer"], "independent Codex worker")
+        self.assertTrue(project["review_policy"]["invalidate_on_new_commit"])
+        self.assertTrue(
+            any(
+                "dashboard-tests" in check and "merged main" in check
+                for check in project["post_merge_checks"]
+            ),
+            "Require dashboard-tests on the merged main commit",
+        )
+
+    def test_subscription_limits(self):
+        self.assertEqual(REGISTRY["execution"]["mode"], "docker")
+        defaults = REGISTRY["defaults"]
+        self.assertEqual(self.project["max_workers"], 1)
+        self.assertEqual(defaults["max_workers"], 1)
+        self.assertGreaterEqual(defaults["reserve_percent"], 30)
+        self.assertFalse(defaults["paid_fallback"])
+
+    def test_dashboard_scope(self):
+        dashboard = self.project["dashboard"]
+        spec = (ROOT / dashboard["spec"]).read_text(encoding="utf-8")
+        revision = f"revision {dashboard['revision']}"
+        self.assertIn(revision, spec.lower())
+        override = REGISTRY.get("priority_override", "").lower()
+        if "dashboard" in override:
+            self.assertIn(revision, override)
+        issues = dashboard["issues"]
+        self.assertEqual(set(issues), {f"D{i:02}" for i in range(1, 8)})
+        numbers = {issue["number"] for issue in issues.values()}
+        self.assertEqual(len(numbers), len(issues))
+        for key, issue in issues.items():
+            with self.subTest(issue=key):
+                self.assertIn(f"## {key} ", spec)
+                link = f"https://github.com/{REPOSITORY}/issues/{issue['number']}"
+                section = spec.split(f"## {key} ", 1)[1].split("\n## ", 1)[0]
+                self.assertIn(f"]({link})", section.splitlines()[0])
+                for dep, entry in issues.items():
+                    linked = f"[{dep}](https://github.com/{REPOSITORY}/issues/{entry['number']})"
+                    self.assertEqual(linked in section, entry["number"] in issue["depends_on"])
+                self.assertTrue(set(issue["depends_on"]) <= numbers)
+        self.assertEqual([k for k, v in issues.items() if not v["depends_on"]], ["D01"])
+
+        # Resolve the graph without relying on the order of keys in projects.json.
+        done = set()
+        while done != numbers:
+            available = {
+                item["number"] for item in issues.values()
+                if set(item["depends_on"]) <= done
+            } - done
+            self.assertTrue(available, f"Cyclic dependencies among {numbers - done}")
+            done.update(available)

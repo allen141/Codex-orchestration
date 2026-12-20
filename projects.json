@@ -29,6 +29,80 @@
         "invalidate_on_new_commit": true
       },
       "pilot_issue": "https://github.com/allen141/meal_tracker/issues/6"
+    },
+    {
+      "id": "codex_orchestration",
+      "repository": "allen141/Codex-orchestration",
+      "path": "/mnt/user/codex-storage/projects/codex-orchestrator",
+      "default_branch": "main",
+      "priority": 1,
+      "max_workers": 1,
+      "ready_label": "ready",
+      "required_checks": [
+        "dashboard-tests"
+      ],
+      "review_required": true,
+      "merge_owner": "orchestrator",
+      "dispatch_enabled": true,
+      "review_policy": {
+        "reviewer": "independent Codex worker",
+        "invalidate_on_new_commit": true,
+        "github_approval": "Honor the active GitHub rules and require an independent Codex review of the current commit."
+      },
+      "post_merge_checks": [
+        "Verify dashboard-tests in the Dashboard workflow on the merged main commit.",
+        "Verify the delivered issue criteria on that commit. For deployed increments, verify the release, read-only collection and service health on Unraid before closing delivery."
+      ],
+      "dashboard": {
+        "revision": 3,
+        "spec": "docs/issues/dashboard.md",
+        "issues": {
+          "D01": {
+            "number": 1,
+            "depends_on": []
+          },
+          "D02": {
+            "number": 2,
+            "depends_on": [
+              1
+            ]
+          },
+          "D03": {
+            "number": 3,
+            "depends_on": [
+              1
+            ]
+          },
+          "D04": {
+            "number": 4,
+            "depends_on": [
+              3
+            ]
+          },
+          "D05": {
+            "number": 5,
+            "depends_on": [
+              2,
+              3
+            ]
+          },
+          "D06": {
+            "number": 6,
+            "depends_on": [
+              3
+            ]
+          },
+          "D07": {
+            "number": 7,
+            "depends_on": [
+              2,
+              4,
+              5,
+              6
+            ]
+          }
+        }
+      }
     }
   ],
   "defaults": {
@@ -79,5 +153,5 @@
       "reasoning_effort": "low"
     }
   },
-  "priority_override": "Developer priority override: Until the read-only orchestration dashboard D01\u2013D07 revision 2 in docs/issues/dashboard.md (including historical agent launch trees) is delivered and verified, devote all available development effort exclusively to it. Start with D01, work in dependency order and advance independent dashboard tasks when blocked. Suspend unrelated new work even during holds. Preserve monitoring, existing ownership, production holds and required safety repairs. Reconcile and report missing repository, registration, readiness or capacity with recommended action. Do not self-approve or bypass ready, review, CI, reserve or deployment gates. Resume ordinary scheduling only after verified completion."
+  "priority_override": "Developer priority override: Until the read-only orchestration dashboard D01\u2013D07 revision 3 in docs/issues/dashboard.md (including historical agent launch trees) is delivered and verified, devote all available development effort exclusively to it. Start with D01, work in dependency order and advance independent dashboard tasks when blocked. Suspend unrelated new work even during holds. Preserve monitoring, existing ownership, production holds and required safety repairs. Reconcile and report missing repository, registration, readiness or capacity with recommended action. Do not self-approve or bypass ready, review, CI, reserve or deployment gates. Resume ordinary scheduling only after verified completion."
 }
