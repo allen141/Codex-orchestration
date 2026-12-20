@@ -183,41 +183,42 @@ def delivery(select, *, start=None, end=None, project=None, role=None, model=Non
                            "FROM events WHERE " + config_where +
                            " ORDER BY datetime(at) DESC,id DESC LIMIT 500", config_args)
 
-    # agent_usage is already a per-session counter delta. Attribute only from
-    # exact turn context or a run with a single observed project/role. Scalar
-    # lookups avoid multiplying usage across issues, features or retries.
+    # agent_usage is already a per-session counter delta. Aggregate run and
+    # turn context once, then join only unambiguous project/role/model values;
+    # this avoids multiplying usage across issues, features or retries.
     usage_cte = """
-        WITH usage_context AS (
+        WITH
+        run_projects AS (
+            SELECT run_id,
+                   count(DISTINCT CASE project WHEN 'codex_orchestration' THEN 'allen141/Codex-orchestration'
+                                               WHEN 'meal_tracker' THEN 'allen141/meal_tracker' ELSE project END) AS project_count,
+                   min(CASE project WHEN 'codex_orchestration' THEN 'allen141/Codex-orchestration'
+                                    WHEN 'meal_tracker' THEN 'allen141/meal_tracker' ELSE project END) AS project
+            FROM run_work WHERE kind IN ('issue','feature') GROUP BY run_id
+        ),
+        run_roles AS (
+            SELECT run_id,count(DISTINCT role) AS role_count,min(role) AS role
+            FROM events WHERE run_id IS NOT NULL AND role IS NOT NULL GROUP BY run_id
+        ),
+        turn_models AS (
+            SELECT session,event_id,count(DISTINCT model) AS model_count,min(model) AS model
+            FROM events WHERE kind='turn_context' AND model IS NOT NULL
+            GROUP BY session,event_id
+        ),
+        usage_context AS (
             SELECT u.event,e.at,u.session,coalesce(u.run_id,e.run_id) AS run_id,
                    u.tokens,u.measurement,
                    CASE e.project WHEN 'codex_orchestration' THEN 'allen141/Codex-orchestration'
-                                  WHEN 'meal_tracker' THEN 'allen141/meal_tracker'
-                                  ELSE e.project END AS direct_project,e.role AS direct_role,
-                   e.model AS direct_model,e.event_id,s.channel,
-                   CASE WHEN (SELECT count(DISTINCT CASE rw.project
-                                    WHEN 'codex_orchestration' THEN 'allen141/Codex-orchestration'
-                                    WHEN 'meal_tracker' THEN 'allen141/meal_tracker'
-                                    ELSE rw.project END) FROM run_work rw
-                              WHERE rw.run_id=coalesce(u.run_id,e.run_id)
-                              AND rw.kind IN ('issue','feature'))=1
-                        THEN (SELECT min(CASE rw.project
-                              WHEN 'codex_orchestration' THEN 'allen141/Codex-orchestration'
-                              WHEN 'meal_tracker' THEN 'allen141/meal_tracker'
-                              ELSE rw.project END) FROM run_work rw
-                              WHERE rw.run_id=coalesce(u.run_id,e.run_id)
-                              AND rw.kind IN ('issue','feature')) END AS context_project,
-                   CASE WHEN (SELECT count(DISTINCT r.role) FROM events r
-                              WHERE r.run_id=coalesce(u.run_id,e.run_id) AND r.role IS NOT NULL)=1
-                        THEN (SELECT min(r.role) FROM events r
-                              WHERE r.run_id=coalesce(u.run_id,e.run_id) AND r.role IS NOT NULL) END AS context_role,
-                   CASE WHEN (SELECT count(DISTINCT t.model) FROM events t
-                              WHERE t.session=u.session AND t.event_id=e.event_id
-                              AND t.kind='turn_context' AND t.model IS NOT NULL)=1
-                        THEN (SELECT min(t.model) FROM events t
-                              WHERE t.session=u.session AND t.event_id=e.event_id
-                              AND t.kind='turn_context' AND t.model IS NOT NULL) END AS context_model
+                                  WHEN 'meal_tracker' THEN 'allen141/meal_tracker' ELSE e.project END AS direct_project,
+                   e.role AS direct_role,e.model AS direct_model,e.event_id,s.channel,
+                   CASE WHEN rp.project_count=1 THEN rp.project END AS context_project,
+                   CASE WHEN rr.role_count=1 THEN rr.role END AS context_role,
+                   CASE WHEN tm.model_count=1 THEN tm.model END AS context_model
             FROM agent_usage u JOIN events e ON e.id=u.event
             LEFT JOIN sessions s ON s.session=u.session
+            LEFT JOIN run_projects rp ON rp.run_id=coalesce(u.run_id,e.run_id)
+            LEFT JOIN run_roles rr ON rr.run_id=coalesce(u.run_id,e.run_id)
+            LEFT JOIN turn_models tm ON tm.session=u.session AND tm.event_id=e.event_id
         ), attributed AS (
             SELECT event,at,session,run_id,tokens,measurement,channel,
                    coalesce(direct_project,context_project) AS project,
@@ -233,11 +234,12 @@ def delivery(select, *, start=None, end=None, project=None, role=None, model=Non
         )
     """
     usage_where, usage_args = _where(start, end, project, role, model)
-    usage_count = select(usage_cte + "SELECT count(*) AS n FROM attributed WHERE " +
-                         usage_where, usage_args)[0]["n"]
-    usage = select(usage_cte + "SELECT event,at,session,run_id,tokens,measurement,project,role,model,channel,"
-                   "project_attribution,role_attribution,model_attribution FROM attributed WHERE " + usage_where +
-                   " ORDER BY datetime(at) DESC,event,session LIMIT 2000", usage_args)
+    usage_rows = select(usage_cte + "SELECT event,at,session,run_id,tokens,measurement,project,role,model,channel,"
+                        "project_attribution,role_attribution,model_attribution,count(*) OVER() AS total_count "
+                        "FROM attributed WHERE " + usage_where +
+                        " ORDER BY datetime(at) DESC,event,session LIMIT 2000", usage_args)
+    usage_count = usage_rows[0]["total_count"] if usage_rows else 0
+    usage = [{key: value for key, value in row.items() if key != "total_count"} for row in usage_rows]
 
     hold_clauses, hold_args = [], []
     if start is not None:
