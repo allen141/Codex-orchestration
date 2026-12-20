@@ -93,6 +93,7 @@ class ApiTests(unittest.TestCase):
                                                ("deploy-1", "deployment", "2026-03-01T00:03:00Z", "failed"),
                                                ("hold-1", "hold_start", "2026-03-01T00:04:00Z", "active")):
                 db.execute("INSERT INTO events(id,kind,at,origin,project,issue,state) VALUES(?,?,?,'log','example/repo',8,?)", (event_id, kind, at, state))
+            db.execute("UPDATE events SET pr=88 WHERE id='ci-1'")
             db.execute("INSERT INTO holds VALUES('hold-1','dispatch','',0,1,'capacity','coordinator')")
             db.execute("INSERT INTO github(project,kind,number,state,updated_at,conclusion,branch) VALUES('example/repo','prs',88,'open','2026-03-01T00:05:00Z',NULL,'codex/review-work')")
             db.execute("INSERT INTO github(project,kind,number,state,updated_at,conclusion) VALUES('example/repo','ci',9,'completed','2026-03-01T00:06:00Z','failure')")
