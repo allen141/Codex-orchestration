@@ -182,11 +182,15 @@ class ImportTests(unittest.TestCase):
             self.collect()
             self.assertEqual(read.call_count, 2)
         self.rollout.rename(archive / "moved.jsonl")
-        self.collect(errors=1)
+        self.collect(errors=0)
         self.assertEqual(self.count("sessions"), 5)
         self.assertEqual(self.count("events WHERE origin='rollout'"), 5)
         self.assertEqual(self.rows("SELECT session FROM events WHERE kind='task_complete'"), [("cli",)])
-        self.assertEqual(self.count("sources WHERE succeeded IS NOT NULL AND error='missing'"), 1)
+        self.assertEqual(self.count("sources WHERE succeeded IS NOT NULL AND error='missing'"), 0)
+        self.restart()
+        self.collect(errors=0)
+        self.collect(errors=0)
+        self.assertEqual(self.count("events WHERE origin='rollout'"), 5)
 
     def test_index_only_session_and_old_schema(self):
         path = self.home / "state_4.sqlite"

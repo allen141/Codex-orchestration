@@ -82,6 +82,25 @@ def collect_file(db, path, kind, docker=False):
     old = db.execute("SELECT * FROM sources WHERE source=?", (source,)).fetchone()
     try:
         stat = path.stat()
+        # A path change is a verified relocation only when the archived file is
+        # the same inode and its already-consumed prefix still matches the
+        # durable checkpoint. Preserve the old source row as historical evidence.
+        if kind == "rollout" and path.parent.name == "archived_sessions" and not old:
+            for prior in db.execute("SELECT * FROM sources WHERE kind='rollout' AND error='missing' AND succeeded IS NOT NULL"):
+                if prior["identity"] != identity(stat) or (prior["size"] or 0) > stat.st_size:
+                    continue
+                try:
+                    with path.open("rb") as stream:
+                        if prior["offset"] and anchor(stream, prior["offset"]) != prior["anchor"]:
+                            continue
+                except OSError:
+                    continue
+                with db:
+                    db.execute("INSERT INTO sources(source,kind,checked,succeeded,rejected,identity,size,modified,offset,anchor,session) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                               (source, kind, now, prior["succeeded"], prior["rejected"], prior["identity"], prior["size"], prior["modified"], prior["offset"], prior["anchor"], prior["session"]))
+                    db.execute("UPDATE sources SET error=NULL WHERE source=?", (prior["source"],))
+                old = db.execute("SELECT * FROM sources WHERE source=?", (source,)).fetchone()
+                break
         signature = (identity(stat), stat.st_size, stat.st_mtime_ns)
         if kind == "index":
             wal = path.with_name(path.name + "-wal")
@@ -168,6 +187,12 @@ def reconcile(db, state, artifacts, homes=(), docker_homes=(), github=()):
     with db:
         db.executemany("UPDATE sources SET checked=?,error='missing' WHERE source=?",
                        ((checked, key) for key in missing))
+        # Clear only prior rollout paths whose checkpoint was transferred by
+        # collect_file after inode and consumed-prefix verification.
+        db.execute("""UPDATE sources SET error=NULL WHERE kind='rollout' AND error='missing'
+                     AND EXISTS (SELECT 1 FROM sources current WHERE current.kind='rollout'
+                       AND current.error IS NULL AND current.source<>sources.source
+                       AND current.identity=sources.identity AND current.offset>=sources.offset)""")
         for root in set(roots):
             error = None if root.is_dir() and os.access(root, os.R_OK | os.X_OK) else "unavailable"
             db.execute("""INSERT INTO sources(source,kind,checked,succeeded,error) VALUES(?,'root',?,?,?)
