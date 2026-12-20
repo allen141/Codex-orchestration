@@ -13,19 +13,57 @@ The starter does not automatically start a worker or merge code until a project 
 3. Test worker interruption, duplicate issue discovery and post-merge repair.
 4. Add durable process supervision and a second project; test shared capacity and mobile escalation.
 
-## Unraid worker execution
+## Codex App worker execution
 
-The project resides on the HDD array at `/mnt/user/codex-storage/projects/codex-orchestrator`. Keep registered repository checkouts under `/mnt/user/codex-storage/projects` and create each independent worker's Git worktree beneath `/mnt/cache/codex-workspaces`. The SSD holds active worktrees and worker authentication. Keep durable worker artifacts in `/mnt/user/codex-storage/artifacts` and orchestration state in `/mnt/user/codex-storage/state`.
+New implementation and independent review workers launch as Codex App threads in their registered project, each in an App-managed isolated worktree. Register the App project ID and host ID in `projects.json` and validate the mapping before dispatch. The coordinator records the thread, worktree, issue, PR and verification evidence in durable state. Monitor and resume workers through the App. Once the merge and project-specific post-merge checks pass, automatically archive the delivery's worker threads, keeping their history and IDs available. Blocked and active threads stay visible.
 
-Launch workers with the configured `execution.worker_launcher` in `projects.json`, passing the absolute worktree path followed by Codex CLI arguments. The launcher starts a disposable Docker container using the existing Node image and exposes only the selected worktree, its Git metadata, a dedicated artifact directory at `/artifacts`, and the persistent worker home. Authenticate that home with the existing Codex subscription before launching live workers. The worker container has Docker's default seccomp policy, no Linux capabilities, and no Docker socket.
-
-The coordinator remains responsible for ready-issue eligibility, claims, scheduling, verification, and merge ownership.
+Keep registered repository checkouts under `/mnt/user/codex-storage/projects`, durable worker artifacts in `/mnt/user/codex-storage/artifacts` and orchestration state in `/mnt/user/codex-storage/state`. Existing Docker workers continue with their original session and worktree ownership; the legacy launcher configuration remains for their recovery. The coordinator remains responsible for ready-issue eligibility, claims, scheduling, verification, and merge ownership.
 
 ## Coordinator defaults
 
 The role-specific models, reasoning effort, polling intervals, worker limits and subscription reserve live in `projects.json`. Launch the coordinator on GPT-6.3-Astra with Persistent reasoning, standard subscription service, workspace-write permissions and automatic approval review. Use the existing app-server daemon so the thread and goal survive client disconnection. Begin by reconciling the durable issue records and GitHub state.
 
-Use one worker at a time, keep 30% of both observed subscription windows available for interactive work, and pause new dispatch if headroom is unavailable. Pass the configured model and reasoning effort explicitly to each isolated worker (for example, `exec -m gpt-6.2-sol -c 'model_reasoning_effort="medium"'`). Choose the role based on the issue complexity. Reuse a worker session for repairs within the same issue; use independent sessions for review. Poll idle queues every five minutes and active CI every minute. Never enable paid fallback.
+Start with one worker. The global and dashboard ceilings are two active workers, including reviewers. Use a second slot only for independent work with confirmed ownership and enough capacity to preserve 30% of both subscription windows. Respect lower project caps. Pause dispatch when headroom is unknown. Pass the configured model and effort explicitly. Reuse a worker session for repairs within the same issue; use independent sessions for review. Poll idle queues every five minutes and active CI every minute. Never enable paid fallback.
+
+## Implementation model selection
+
+Choose from these profiles in `projects.json` for every implementation and repair turn, including resumed work. Favor lower subscription usage per verified delivery even when it takes longer. Include review and rework when comparing similar deliveries.
+
+| Assignment | Model | Effort |
+|---|---|---|
+| Mechanical edits with deterministic checks | Luna | Medium |
+| Routine development, tests and fixes (default) | Luna | High |
+| Bounded problems requiring deeper reasoning | Luna | Extra High |
+| Layout and browser interaction | Terra | High |
+| Detailed visual comparison or complex layout | Terra | Extra High |
+| Complex state, concurrency or migrations | Sol | High |
+| Difficult root-cause analysis | Sol | Extra High |
+
+Prefer increasing effort on a suitable model first. Choose Sol directly when the task warrants it. Record the reason for escalation. Recover missing tools and infrastructure separately.
+
+## Candidate handoff
+
+The developer worker owns environment setup, implementation, testing, self-review and corrections. Hand off one candidate with the exact commit, acceptance checklist, test results and relevant browser evidence. The coordinator monitors milestones and blockers. Run CI alongside independent review and reuse the independent reviewer for the issue when available. Each changed commit needs a fresh verdict and current checks.
+
+Target one initial implementation and review with at most one routine repair round. Track first-review approvals, additional rounds and time to verified merge over the last five deliveries. Use the following schedule for outstanding findings.
+
+## Review repairs
+
+Reviewers classify each finding by impact and report evidence against the current commit.
+The coordinator reads `review_repairs` in `projects.json` and asks the implementation
+worker to fix all eligible findings in one pass.
+
+| Fix pass | Repair automatically | Track separately if still open |
+| --- | --- | --- |
+| 1 | High, Medium, Low | None |
+| 2 | High, Medium | Low |
+| 3 | High | Medium, Low |
+
+Initial implementation and infrastructure recovery have separate attempt counts.
+After each fix, independently review the new commit and recheck CI. A High finding
+remaining after pass 3 pauses the affected delivery for the developer. Open or
+reuse a linked issue for every other unresolved finding without granting readiness.
+Required acceptance criteria, review, CI and branch protections always apply.
 
 ## Dashboard delivery
 

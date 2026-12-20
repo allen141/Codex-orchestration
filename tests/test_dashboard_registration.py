@@ -35,13 +35,63 @@ class DashboardRegistration(unittest.TestCase):
             "Require dashboard-tests on the merged main commit",
         )
 
+    def test_worker_execution(self):
+        execution = REGISTRY["execution"]
+        if execution["mode"] == "docker":
+            self.assertTrue(Path(execution["worker_launcher"]).is_absolute())
+            self.assertTrue(Path(execution["worktree_root"]).is_absolute())
+            return
+
+        self.assertEqual(execution["mode"], "codex_app")
+        self.assertIs(execution["archive_after_verified_merge"], True)
+        # Live host and checkout matching is checked separately before dispatch.
+        bindings = set()
+        for project in REGISTRY["projects"]:
+            if not project["dispatch_enabled"]:
+                continue
+            with self.subTest(project=project["id"]):
+                binding = []
+                for key in ("codex_app_host_id", "codex_app_project_id"):
+                    value = project.get(key)
+                    self.assertIsInstance(value, str, f"Missing {key} for {project['id']}")
+                    self.assertTrue(value.strip(), f"Empty {key} for {project['id']}")
+                    binding.append(value.strip())
+                self.assertNotIn(tuple(binding), bindings, "Duplicate App project binding")
+                bindings.add(tuple(binding))
+
     def test_subscription_limits(self):
-        self.assertEqual(REGISTRY["execution"]["mode"], "docker")
         defaults = REGISTRY["defaults"]
-        self.assertEqual(self.project["max_workers"], 1)
-        self.assertEqual(defaults["max_workers"], 1)
+        self.assertEqual(self.project["max_workers"], 2)
+        self.assertEqual(defaults["max_workers"], 2)
         self.assertGreaterEqual(defaults["reserve_percent"], 30)
         self.assertFalse(defaults["paid_fallback"])
+
+    def test_implementation_models(self):
+        models = REGISTRY["models"]
+        for role, model, effort in [
+            ("mechanical_implementation", "gpt-6-luna", "medium"),
+            ("simple_implementation", "gpt-6-luna", "high"),
+            ("bounded_implementation", "gpt-6-luna", "xhigh"),
+            ("visual_implementation", "gpt-6.1-terra", "high"),
+            ("detailed_visual_implementation", "gpt-6.1-terra", "xhigh"),
+            ("complex_implementation", "gpt-6.2-sol", "high"),
+            ("difficult_debugging", "gpt-6.2-sol", "xhigh"),
+        ]:
+            with self.subTest(role=role):
+                self.assertEqual(models[role]["model"], model)
+                self.assertEqual(models[role]["reasoning_effort"], effort)
+
+    def test_review_repair_schedule(self):
+        policy = REGISTRY["review_repairs"]
+        self.assertEqual(policy["target_routine_passes"], 1)
+        self.assertIs(policy["reuse_independent_reviewer"], True)
+        self.assertEqual(policy["fix_passes"], [
+            ["high", "medium", "low"],
+            ["high", "medium"],
+            ["high"],
+        ])
+        self.assertEqual(policy["pause_and_escalate_after_last_pass"], ["high"])
+        self.assertIs(policy["open_issue_per_unfixed_finding"], True)
 
     def test_dashboard_scope(self):
         dashboard = self.project["dashboard"]

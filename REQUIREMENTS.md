@@ -1,6 +1,6 @@
 # Autonomous development across projects
 
-Draft 0.1 · Requirements and pilot acceptance tests
+Draft 0.2 · Requirements and pilot acceptance tests
 
 The developer owns intent, priority, and exceptions. Once the developer releases a defined feature for execution, the system owns delivery through verification on main, even after the planning chat closes. The developer can intervene at any time.
 
@@ -21,6 +21,10 @@ One coordinator allocates capacity across projects. Each project owns its reposi
 | R9 | Developer escalation | Send a concise decision request with impact, evidence, options and recommendation. A response resumes the affected work. Unrelated tasks keep running. |
 | R10 | Phone access | From a phone, inspect priorities, status, usage, reviews and blockers, respond to decisions and pause work. Prefer the ChatGPT app. Record any actions requiring another app. |
 | R11 | Traceability | From a feature, locate tasks, attempts, diffs, review verdicts, CI results, merge commit, recovery work and outstanding decisions after restart. |
+| R12 | Developer ownership | Before implementation the worker verifies the toolchain and test inputs. Before review it supplies a checklist linking each criterion to evidence on the candidate commit, including browser evidence for UI work. |
+| R13 | Review continuity | An independent reviewer returns consolidated findings and rechecks each new head. The coordinator records reviewer changes, repair passes and reasons for extra rounds. |
+| R14 | Milestone supervision | The coordinator handles verified candidates, blockers and integration. Internal worker edits and test retries require no coordinator handoff. |
+| R15 | Efficient implementation | Each initial or resumed implementation, debugging and repair turn records an allowed Luna, Terra or Sol selection, effort and rationale. Compare attributable usage across the whole verified delivery, including review and repairs. |
 
 ## Proposed operating defaults
 
@@ -38,6 +42,10 @@ One coordinator allocates capacity across projects. Each project owns its reposi
 5. Simulate a regression after merge. Verify the project pauses integration, opens linked repair work and confirms recovery while the other project continues.
 6. Simulate low subscription headroom. Verify dispatch slows or stops, priority and reserve rules are visible, and no paid fallback starts.
 7. Force a human-only decision. Answer from the phone and confirm execution resumes exactly once. Repeat with the desktop client offline and record which mobile paths remain available.
+8. Start a UI assignment without npm. Verify setup recovers in an isolated environment or records a blocker. Require desktop and mobile evidence before visual sign-off.
+9. Run two independent assignments within capacity. Simulate overlapping changes or insufficient reserve and verify the second assignment waits. Serialize integration and revalidate any changed head.
+10. Return multiple review findings together. Verify one developer turn addresses the batch, the same independent reviewer checks the new commit and the report distinguishes repair from integration-only review.
+11. Assign a routine change, a visual comparison and a complex migration. Verify Luna High, Terra High and Sol High respectively. Resume a bounded repair requiring deeper reasoning on Luna or Terra Extra High. Verify a missing tool triggers environment recovery without a model upgrade, and a resumed legacy Astra implementer switches to an allowed model before work continues.
 
 ## Evaluation rule
 
