@@ -89,7 +89,7 @@ def collect_file(db, path, kind, docker=False):
         # A path change is a verified relocation only when the archived file is
         # the same inode and its already-consumed prefix still matches the
         # durable checkpoint. Preserve the old source row as historical evidence.
-        if kind == "rollout" and path.parent.name == "archived_sessions" and not existed:
+        if kind == "rollout" and path.parent.name == "archived_sessions":
             candidates = []
             for prior in db.execute("SELECT * FROM sources WHERE kind='rollout' AND error='missing' AND succeeded IS NOT NULL"):
                 if prior["identity"] != identity(stat) or (prior["size"] or 0) > stat.st_size:
@@ -103,18 +103,23 @@ def collect_file(db, path, kind, docker=False):
                 candidates.append(prior)
             if len(candidates) == 1:
                 prior = candidates[0]
-                with db:
-                    db.execute("""INSERT INTO sources(source,kind,checked,succeeded,rejected,identity,size,modified,offset,anchor,session)
-                                 VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source) DO UPDATE SET
-                                 succeeded=excluded.succeeded,rejected=excluded.rejected,
-                                 identity=excluded.identity,size=excluded.size,modified=excluded.modified,
-                                 offset=excluded.offset,anchor=excluded.anchor,session=excluded.session""",
-                               (source, kind, now, prior["succeeded"], prior["rejected"], prior["identity"], prior["size"], prior["modified"], prior["offset"], prior["anchor"], prior["session"]))
-                    db.execute("UPDATE sources SET error=NULL WHERE source=?", (prior["source"],))
-                relocated_source = prior["source"]
-                db.execute("INSERT OR REPLACE INTO source_relocations VALUES(?,?,?,?,?)",
-                           (prior["source"], source, prior["identity"], prior["offset"] or 0, prior["anchor"]))
-                old = db.execute("SELECT * FROM sources WHERE source=?", (source,)).fetchone()
+                # Upgrade recovery: the destination may already have a newer
+                # checkpoint from the old scan order. Never roll it backwards.
+                if existed and ((old["offset"] or 0) < (prior["offset"] or 0) or
+                                old["identity"] != prior["identity"]):
+                    candidates = []
+                else:
+                    with db:
+                        if not existed:
+                            db.execute("""UPDATE sources SET succeeded=?,rejected=?,identity=?,size=?,modified=?,
+                                         offset=?,anchor=?,session=? WHERE source=?""",
+                                       (prior["succeeded"], prior["rejected"], prior["identity"], prior["size"],
+                                        prior["modified"], prior["offset"], prior["anchor"], prior["session"], source))
+                        db.execute("UPDATE sources SET error=NULL WHERE source=?", (prior["source"],))
+                        db.execute("INSERT OR REPLACE INTO source_relocations VALUES(?,?,?,?,?)",
+                                   (prior["source"], source, prior["identity"], prior["offset"] or 0, prior["anchor"]))
+                    old = db.execute("SELECT * FROM sources WHERE source=?", (source,)).fetchone()
+                    relocated_source = prior["source"]
         signature = (identity(stat), stat.st_size, stat.st_mtime_ns)
         if kind == "index":
             wal = path.with_name(path.name + "-wal")

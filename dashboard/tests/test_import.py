@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from history.events import rollout
-from history.collector import connect, reconcile
+from history.collector import collect_file, connect, reconcile
 
 
 def append(path, *records):
@@ -237,6 +237,33 @@ class ImportTests(unittest.TestCase):
         (archive / "gone.jsonl").unlink()
         self.collect(errors=2)
         self.assertEqual(self.count("sources WHERE error='missing'"), 2)
+
+    def test_upgrade_recovers_precollected_archive_without_replay(self):
+        archive = self.home / "archived_sessions"
+        archive.mkdir()
+        append(self.rollout, meta("legacy"))
+        self.collect()
+        old_source, old_offset = self.db.execute(
+            "SELECT source,offset FROM sources WHERE kind='rollout'").fetchone()
+        moved = archive / "already-collected.jsonl"
+        self.rollout.rename(moved)
+        collect_file(self.db, moved, "rollout")  # models the legacy scan ordering
+        new_source = self.db.execute(
+            "SELECT source FROM sources WHERE kind='rollout' AND source<>?", (old_source,)).fetchone()[0]
+        new_offset = self.db.execute("SELECT offset FROM sources WHERE source=?", (new_source,)).fetchone()[0]
+        self.assertEqual(new_offset, old_offset)
+        self.db.execute("UPDATE sources SET error='missing' WHERE source=?", (old_source,))
+        self.db.commit()
+        with patch("history.collector.rollout", wraps=rollout) as read:
+            self.collect()
+            self.assertEqual(read.call_count, 0)
+        self.assertEqual(self.db.execute("SELECT offset FROM sources WHERE source=?", (new_source,)).fetchone()[0], old_offset)
+        self.assertEqual(self.count("source_relocations"), 1)
+        self.restart()
+        self.collect()
+        self.collect()
+        self.assertEqual(self.count("events WHERE origin='rollout'"), 1)
+        self.assertEqual(self.count("sources WHERE error IS NOT NULL"), 0)
 
     def test_index_only_session_and_old_schema(self):
         path = self.home / "state_4.sqlite"
