@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -105,6 +106,11 @@ def collect_file(db, path, kind, docker=False):
                 if kind == "github":
                     synchronize(db, data)
                 else:
+                    match = re.fullmatch(r"(.+)-(\d+)\.json", path.name)
+                    if match:
+                        data = dict(data)
+                        data.setdefault("repository", match.group(1))
+                        data.setdefault("issue", int(match.group(2)))
                     orchestration(db, source, "snapshot", data, timestamp(stat.st_mtime))
             db.execute("""UPDATE sources SET succeeded=?,error=NULL,identity=?,size=?,modified=?,
                           offset=?,anchor=?,session=?,rejected=? WHERE source=?""",

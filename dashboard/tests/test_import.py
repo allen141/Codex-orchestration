@@ -103,6 +103,62 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(self.count("run_work"), 5)
         self.assertEqual(self.count("events"), 4)
 
+    def test_nested_run_keeps_parent_owner_and_child_association_after_restart(self):
+        append(self.log, dict(time=100, run_id="r1", session_id="owner",
+            worker=dict(run_id="r2", thread_id="child", parent_run_id="r1",
+                        project="p", issue=2)))
+        self.collect()
+        self.assertEqual(self.rows("SELECT run_id,session FROM run_sessions ORDER BY run_id"),
+                         [("r1", "owner"), ("r2", "child")])
+        self.assertEqual(self.rows("SELECT run_id,value FROM run_work ORDER BY run_id"),
+                         [("r2", "2")])
+        self.restart()
+        self.collect()
+        self.assertEqual(self.rows("SELECT run_id,session FROM run_sessions ORDER BY run_id"),
+                         [("r1", "owner"), ("r2", "child")])
+        self.assertEqual(self.rows("SELECT run_id,value FROM run_work"), [("r2", "2")])
+
+    def test_capacity_reads_rate_limits_alongside_reserve(self):
+        append(self.log, dict(time=100, capacity=dict(reserve_percent=30),
+            rate_limits=dict(primary=dict(used_percent=40, window_minutes=300),
+                             secondary=dict(used_percent=20, window_minutes=10080))))
+        self.collect()
+        self.assertEqual(self.rows("SELECT window,used,reserve FROM capacity ORDER BY window"),
+                         [("primary", 40, 30), ("secondary", 20, 30)])
+
+    def test_explicit_hold_also_keeps_dispatch_observation(self):
+        append(self.log, dict(time=100, event="hold_start", hold_type="merge",
+            project="p", issue=2, dispatch_hold=True),
+            dict(time=200, event="hold_end", hold_type="merge",
+            project="p", issue=2, dispatch_hold=False))
+        self.collect()
+        self.assertEqual(self.rows("SELECT kind,project,issue,started_at,ended_at FROM hold_intervals "
+                                   "ORDER BY kind,project"),
+                         [("dispatch", None, None, "1970-01-01T00:01:40.000000+00:00",
+                           "1970-01-01T00:03:20.000000+00:00"),
+                          ("merge", "p", 2, "1970-01-01T00:01:40.000000+00:00",
+                           "1970-01-01T00:03:20.000000+00:00")])
+
+    def test_snapshot_filename_supplies_project_and_issue_identity(self):
+        for issue in (1, 2):
+            (self.state / f"p-{issue}.json").write_text(json.dumps({"state": "queued", "at": 10}))
+        self.collect()
+        self.assertEqual(self.rows("SELECT project,issue,state FROM job_state ORDER BY issue"),
+                         [("p", 1, "queued"), ("p", 2, "queued")])
+        self.assertEqual(self.count("events WHERE state='queued'"), 2)
+
+    def test_credentials_blocked_and_auth_repository_allowed(self):
+        path = self.database.parent / "github.json"
+        path.write_text(json.dumps({"project":"org/auth-service",
+            "issues":[{"number":1,"state":"open","updated_at":"2026-01-01T00:00:00Z"}]}))
+        append(self.log, dict(time=10, run_id="safe", launcher_id="xoxb-123456-secret",
+                              model="sk_live_secret", session_id="xoxp-secret"))
+        self.collect(github=[path])
+        self.assertEqual(self.rows("SELECT project,number FROM github"), [("org/auth-service", 1)])
+        self.assertNotIn(b"xoxb-", self.database.read_bytes())
+        self.assertNotIn(b"sk_live_", self.database.read_bytes())
+        self.assertNotIn(b"xoxp-", self.database.read_bytes())
+
     def test_full_discovery_offline_recovery_and_archive(self):
         archive = self.home / "archived_sessions"
         archive.mkdir()

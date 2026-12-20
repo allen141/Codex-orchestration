@@ -42,8 +42,12 @@ def associations(data, project, issue):
 
 
 def samples(data, at):
-    capacity = first(data, lambda x: obj(x) or None, "capacity", "usage", "rate_limits") or {}
-    observed = timestamp(capacity.get("checked_at")) or at
+    containers = [obj(data.get(key)) for key in ("capacity", "usage", "rate_limits")]
+    capacity = {}
+    for container in containers:
+        capacity.update(container)
+    observed = next((timestamp(c.get("checked_at")) for c in containers
+                     if timestamp(c.get("checked_at"))), at)
     result = []
     for window in ("primary", "secondary", "short_term", "weekly"):
         value = obj(capacity.get(window))
@@ -66,8 +70,8 @@ def holds(data, kind, project, issue):
             scope = (project or "", issue or 0) if name == "merge" else ("", 0)
             result.append((name, *scope, active, tag(data.get(key + "_reason")), actor))
     if kind in ("hold_start", "hold_started", "hold_end", "hold_ended"):
-        return [(tag(data.get("hold_type")) or "dispatch", project or "", issue or 0,
-                 int(kind in ("hold_start", "hold_started")), tag(data.get("cause")), actor)]
+        result.append((tag(data.get("hold_type")) or "dispatch", project or "", issue or 0,
+                       int(kind in ("hold_start", "hold_started")), tag(data.get("cause")), actor))
     for key, reason in obj(data.get("merge_holds")).items():
         if identifier(key) and (flag(reason) is not None or isinstance(reason, str)):
             result.append(("merge", key, 0, int(bool(reason)), tag(reason), actor))
@@ -85,9 +89,6 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
     run = first(data, identifier, "run_id", "agent_run_id")
     # Coordinator logs can contain both the observer session and a child thread.
     session = first(data, identifier, "worker_session_id", "thread_id", "session_id")
-    if run and "worker" in data:
-        session = (first(data, identifier, "worker_session_id", "thread_id") or
-                   first(obj(data["worker"]), identifier, "thread_id", "session_id"))
     launcher = tag(data.get("launcher_type"))
     observer = identifier(data.get("session_id"))
     defaults = obj(data.get("defaults"))
@@ -98,7 +99,9 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
         pr=first(data, number, "pr", "pr_number") or context.get("pr"),
         sha=first(data, sha, "commit", "head", "local_commit", "remote_commit",
                   "observed_head", "git_sha", "merge_commit"),
-        session=session, observer_session=observer if observer != session else None,
+        session=(first(data, identifier, "worker_session_id", "thread_id")
+                 if run and ("worker_session_id" in data or "thread_id" in data) else session),
+        observer_session=observer if observer != session else None,
         run_id=run, attempt=number(data.get("attempt")),
         role=tag(data.get("role")), model=tag(data.get("model")),
         effort=first(data, tag, "reasoning_effort", "effort"),

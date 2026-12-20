@@ -32,7 +32,7 @@ def identifier(value):
         return str(value)
     if not isinstance(value, str) or len(value) > 160:
         return
-    if re.search(r"(?i)(?:^|[/:._-])(?:gh[pousr]_|github_pat_|sk-|akia|bearer|password|secret|token|auth|eyJ)", value):
+    if re.search(r"(?i)(?:xox[baprs]-|sk-(?:live|test)?|sk_(?:live|test)_|(?:gh[pousr]_|github_pat_|akia|eyJ))", value):
         return
     if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*(?:[/:][a-zA-Z0-9_.-]+)*", value):
         return value
