@@ -49,6 +49,25 @@ class ApiTests(unittest.TestCase):
         self.assertEqual([x['run_id'] for x in api.agents(project='other/repo',feature='shared')], ['run-b'])
         self.assertEqual(self.client.get('/api/agents?feature=shared').status_code, 422)
 
+    def test_agents_include_standalone_and_assigned_interactive_sessions_only_globally(self):
+        from history.collector import connect
+        db = connect(api.DB)
+        with db:
+            db.execute("INSERT INTO sessions(session,channel,created_at,last_activity) VALUES('interactive-free','ide','2026-03-01T00:00:00Z','2026-03-01T00:01:00Z')")
+            db.execute("INSERT INTO events(id,kind,at,origin,session,model,effort) VALUES('interactive-free-event','task_started','2026-03-01T00:01:00Z','session','interactive-free','fixture-model','high')")
+            db.execute("INSERT INTO sessions(session,channel,created_at,last_activity) VALUES('interactive-linked','cli','2026-03-01T00:00:00Z','2026-03-01T00:01:00Z')")
+            db.execute("INSERT INTO run_sessions(run_id,session) VALUES('run-a','interactive-linked')")
+            db.execute("INSERT INTO events(id,kind,at,origin,session,model,effort) VALUES('interactive-linked-event','task_started','2026-03-01T00:01:00Z','session','interactive-linked','fixture-model','medium')")
+        db.close()
+        all_agents = {x['run_id']: x for x in api.agents()}
+        self.assertIn('session:interactive-free', all_agents)
+        self.assertEqual(all_agents['session:interactive-free']['sessions'][0]['channel'], 'ide')
+        self.assertEqual(all_agents['session:interactive-free']['sessions'][0]['model'], 'fixture-model')
+        self.assertEqual(all_agents['run-a']['sessions'][0]['session'], 'interactive-linked')
+        self.assertNotIn('session:interactive-free', [x['run_id'] for x in api.agents(project='example/repo')])
+        self.assertNotIn('run-b', [x['run_id'] for x in api.agents(project='example/repo')])
+        self.assertEqual([x['run_id'] for x in api.agents(project='example/repo', issue=8)], ['run-a'])
+
     def test_github_error_keeps_health_degraded_after_local_success(self):
         api.refresh.update(local_success=api.now(),github_success=api.now(),local_error=None,github_error='GitHub collection failed: HTTPError')
         response=self.client.get('/health')

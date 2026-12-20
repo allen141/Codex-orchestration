@@ -247,13 +247,24 @@ def freshness(kind: Optional[str] = None):
 def agents(project: Optional[str] = None, feature: Optional[str] = None, issue: Optional[int] = None):
     runs = query("SELECT * FROM runs")
     work = query("SELECT run_id,project,kind,value FROM run_work")
+    sessions = query("SELECT session,channel,parent_session,created_at,last_activity FROM sessions")
+    statuses = {x["session"]: x for x in query("SELECT * FROM session_status")}
+    links = query("SELECT run_id,session FROM run_sessions")
     mapped = {}
     for w in work: mapped.setdefault(w["run_id"], []).append(w)
+    sessions_by_run = {}
+    for link in links: sessions_by_run.setdefault(link["run_id"], []).append(link["session"])
+    session_by_id = {x["session"]: x for x in sessions}
     chosen = set()
+    unfiltered = not project and not feature and issue is None
     if feature and not project:
         raise HTTPException(status_code=422, detail="feature scope requires project")
     for r in runs:
         items = mapped.get(r["run_id"], [])
+        if unfiltered:
+            # The global overview includes all explicit runs and standalone sessions.
+            chosen.add(r["run_id"])
+            continue
         associated_project = [x for x in items if project is None or x["project"] == project]
         has_feature = feature is None or any(x["kind"] == "feature" and x["value"] == feature for x in associated_project)
         has_issue = issue is None or any(x["kind"] == "issue" and x["value"] == str(issue) for x in associated_project)
@@ -268,8 +279,29 @@ def agents(project: Optional[str] = None, feature: Optional[str] = None, issue: 
             context.add(parent); parent = by_id[parent].get("parent_run_id"); depth += 1
     result = []
     for r in runs:
-        if r["run_id"] not in chosen and r["run_id"] not in context: continue
-        result.append({**r, "work": mapped.get(r["run_id"],[]) if r["run_id"] in chosen else [], "context_only": r["run_id"] in context, "outside_filter": r["run_id"] in context})
+        run_id = r["run_id"]
+        if run_id not in chosen and run_id not in context: continue
+        session_ids = sessions_by_run.get(run_id, [])
+        if r.get("standalone_session") and r["standalone_session"] not in session_ids:
+            session_ids = [r["standalone_session"], *session_ids]
+        session_details = []
+        for session_id in session_ids:
+            record = session_by_id.get(session_id, {"session": session_id})
+            latest = query("SELECT kind,at,model,effort,role FROM events WHERE session=? ORDER BY at DESC,rowid DESC LIMIT 1", (session_id,))
+            detail = {**record, **statuses.get(session_id, {}), "session": session_id}
+            if latest: detail.update({"last_event": latest[0]["kind"], "last_observation": latest[0]["at"], "model": latest[0]["model"], "reasoning_effort": latest[0]["effort"], "role": latest[0]["role"]})
+            session_details.append(detail)
+        run_work = mapped.get(run_id, []) if run_id in chosen else []
+        visible_work = [x for x in run_work if not project or x["project"] == project]
+        primary_session = session_details[0] if len(session_details) == 1 else {}
+        result.append({**r, "session": session_ids[0] if len(session_ids) == 1 else None,
+                       "sessions": session_details, "lifecycle_status": primary_session.get("lifecycle_status", "unknown"),
+                       "model": primary_session.get("model"), "reasoning_effort": primary_session.get("reasoning_effort"),
+                       "last_observation": primary_session.get("last_observation"), "elapsed_seconds": primary_session.get("elapsed_seconds"),
+                       "work": visible_work,
+                       "project": next((x["project"] for x in visible_work), None),
+                       "issue": next((int(x["value"]) for x in visible_work if x["kind"] == "issue" and x["value"].isdigit()), None),
+                       "context_only": run_id in context, "outside_filter": run_id in context})
     return result
 
 if Path(__file__).with_name("ui").is_dir():
