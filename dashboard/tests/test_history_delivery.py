@@ -88,6 +88,101 @@ class DeliveryHistoryTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/history/delivery", params={"start": "2026-12-18T00:00:00", "end": "2026-12-19T00:00:00Z"}).status_code, 422)
         self.assertEqual(self.client.get("/api/history/delivery", params={"start": "2026-12-19T00:00:00Z", "end": "2026-12-18T00:00:00Z"}).status_code, 422)
 
+    def test_uninitialized_history_is_distinct_from_an_empty_measured_range(self):
+        api.DB = str(Path(self.tmp.name) / "not-created.sqlite")
+        response = self.client.get("/api/history/delivery")
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertFalse(payload["available"])
+        self.assertEqual(payload["status"], "uninitialized")
+        self.assertEqual(payload["coverage"]["capacity"]["total"], None)
+
+    def test_registered_project_alias_includes_only_its_project_and_global_holds(self):
+        db = connect(api.DB)
+        with db:
+            db.execute("INSERT INTO events(id,kind,at,origin,project,issue,state) VALUES('meal-event','queue','2026-12-18T10:00:00Z','log','allen141/meal_tracker',6,'queued')")
+            db.execute("INSERT INTO events(id,kind,at,origin,project,issue,state) VALUES('alias-event','queue','2026-12-18T10:01:00Z','log','codex_orchestration',6,'queued')")
+            db.execute("INSERT INTO agent_runs(run_id,attempt) VALUES('alias-run',1)")
+            db.execute("INSERT INTO events(id,kind,at,origin,session,run_id,state) VALUES('alias-usage-event','token_count','2026-12-18T10:01:30Z','rollout','alias-session','alias-run',NULL)")
+            db.execute("INSERT INTO agent_usage(event,session,run_id,tokens,measurement,source_event) VALUES('alias-usage-event','alias-session','alias-run',12,'estimate','turn-1')")
+            db.executemany("INSERT INTO work VALUES('alias-usage-event',?,'issue','6')", [
+                ('codex_orchestration',), ('allen141/Codex-orchestration',),
+            ])
+            db.execute("INSERT INTO events(id,kind,at,origin,project,issue,state) VALUES('hold-global','hold_start','2026-12-18T10:02:00Z','log',NULL,NULL,'blocked')")
+            db.execute("INSERT INTO events(id,kind,at,origin,project,issue,state) VALUES('hold-meal','hold_start','2026-12-18T10:03:00Z','log','allen141/meal_tracker',NULL,'blocked')")
+            db.executemany("INSERT INTO holds(event,kind,project,issue,active,cause,actor) VALUES(?,?,?,0,1,?,?)", [
+                ('hold-global','dispatch','', 'shared hold','coord'),
+                ('hold-meal','merge','allen141/meal_tracker','meal hold','coord'),
+            ])
+        db.close()
+        payload = self.client.get("/api/history/delivery", params={
+            "start": "2026-12-18T00:00:00Z", "end": "2026-12-19T00:00:00Z",
+            "project": "codex_orchestration",
+        }).json()
+        self.assertIn("alias-event", {event["id"] for event in payload["events"]})
+        self.assertNotIn("meal-event", {event["id"] for event in payload["events"]})
+        self.assertEqual(len(payload["usage"]), 1)
+        self.assertEqual(payload["usage"][0]["project"], "allen141/Codex-orchestration")
+        self.assertEqual(payload["usage"][0]["project_attribution"], "run context")
+        self.assertEqual([hold["cause"] for hold in payload["holds"]], ["shared hold"])
+
+    def test_run_detail_keeps_shared_sessions_scoped_and_only_uses_unambiguous_fallback(self):
+        db = connect(api.DB)
+        with db:
+            db.execute("INSERT INTO sessions(session,channel) VALUES('shared','worker')")
+            db.execute("INSERT INTO sessions(session,channel) VALUES('solo','cli')")
+            db.executemany("INSERT INTO agent_runs(run_id,attempt) VALUES(?,?)", [('rA', 1), ('rB', 2)])
+            db.executemany("INSERT INTO run_sessions(run_id,session) VALUES(?,?)", [('rA', 'shared'), ('rB', 'shared')])
+            db.executemany(
+                "INSERT INTO events(id,kind,at,origin,project,issue,session,run_id,attempt,state) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                [
+                    ('rA-event', 'implementation', '2026-12-18T10:00:00Z', 'log', 'allen141/Codex-orchestration', 5, 'shared', 'rA', 1, 'completed'),
+                    ('rB-event', 'implementation', '2026-12-18T10:01:00Z', 'log', 'allen141/meal_tracker', 9, 'shared', 'rB', 2, 'completed'),
+                    ('cross-work-event', 'implementation', '2026-12-18T10:01:30Z', 'log', 'allen141/meal_tracker', 5, 'shared', 'rA', 1, 'completed'),
+                    ('ambiguous-event', 'token_count', '2026-12-18T10:02:00Z', 'rollout', 'allen141/meal_tracker', 9, 'shared', None, None, None),
+                    ('solo-event', 'token_count', '2026-12-18T10:03:00Z', 'rollout', 'codex_orchestration', 7, 'solo', None, None, None),
+                ],
+            )
+            db.executemany("INSERT INTO agent_usage(event,session,run_id,tokens,measurement,source_event) VALUES(?,?,?,?,?,?)", [
+                ('rA-event', 'shared', 'rA', 11, 'estimate', 'rA-task'),
+                ('rB-event', 'shared', 'rB', 22, 'estimate', 'rB-task'),
+                ('ambiguous-event', 'shared', None, 33, 'estimate', 'ambiguous-task'),
+                ('solo-event', 'solo', None, 44, 'estimate', 'solo-task'),
+            ])
+            db.execute("INSERT INTO work VALUES('rA-event','allen141/Codex-orchestration','issue','5')")
+            db.execute("INSERT INTO work VALUES('cross-work-event','allen141/Codex-orchestration','issue','9')")
+        db.close()
+        r_a = self.client.get("/api/history/detail", params={
+            "run_id": "rA", "project": "codex_orchestration", "issue": 5,
+        }).json()
+        self.assertEqual([event["id"] for event in r_a["events"]], ['rA-event'])
+        self.assertEqual([row["event"] for row in r_a["usage"]], ['rA-event'])
+        self.assertEqual(r_a["work"], [{"project": "allen141/Codex-orchestration", "kind": "issue", "value": "5"}])
+        solo = self.client.get("/api/history/detail", params={
+            "run_id": "session:solo", "project": "allen141/Codex-orchestration", "issue": 7,
+        }).json()
+        self.assertEqual([event["id"] for event in solo["events"]], ['solo-event'])
+        self.assertEqual([row["event"] for row in solo["usage"]], ['solo-event'])
+
+    def test_terminal_outcomes_survive_bounded_high_volume_timeline(self):
+        db = connect(api.DB)
+        with db:
+            db.execute("INSERT INTO events(id,kind,at,origin,project,issue,pr,state) VALUES('delivery-old','observation','2026-12-18T01:00:00Z','log','allen141/Codex-orchestration',3,11,'D03_verified_pending_issue_close')")
+            db.execute("INSERT INTO events(id,kind,at,origin,project,issue,state) VALUES('missing-state','task_started','2026-12-18T23:59:59Z','log',NULL,NULL,NULL)")
+            db.executemany(
+                "INSERT INTO events(id,kind,at,origin,session,state) VALUES(?, 'task_started',?,'rollout','busy', 'started')",
+                [(f'busy-{n}', f'2026-12-18T22:{(n // 60) % 60:02d}:{n % 60:02d}Z') for n in range(2200)],
+            )
+        db.close()
+        payload = self.client.get("/api/history/delivery", params={
+            "start": "2026-12-18T00:00:00Z", "end": "2026-12-19T00:00:00Z",
+        }).json()
+        self.assertEqual(len(payload["events"]), 2000)
+        self.assertIn("delivery-old", {event["id"] for event in payload["events"]})
+        self.assertIn("missing-state", {event["id"] for event in payload["events"]})
+        self.assertEqual(payload["coverage"]["events"]["complete"], False)
+        self.assertEqual(payload["coverage"]["outcomes"], {"total": 3, "returned": 3, "complete": True})
+
 
 if __name__ == "__main__":
     unittest.main()

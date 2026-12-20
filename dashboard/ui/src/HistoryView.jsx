@@ -1,6 +1,6 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import './history.css';
-import {blockedDuration, ciFailures, cycleDurations, elapsedSeconds, latestCapacity, localDateValue, localRange, median, numericUsageTotal, retryCount, reviewOutcomes, stageDurations, verifiedIssues} from './history-model.js';
+import {blockedDuration, canonicalProject, capacityWindows, ciFailures, cycleDurations, elapsedSeconds, localDateValue, localRange, median, numericUsageTotal, retryCount, reviewOutcomes, stageDurations, verifiedIssues} from './history-model.js';
 
 const STAGES = [
   ['queue', 'Queue'], ['implementation', 'Implementation'], ['test', 'Test'], ['blocker', 'Blocker'],
@@ -66,7 +66,7 @@ function TimelineItem({event, onIssue, onRun}) {
           ? <button className="text-link" type="button" onClick={() => onIssue(event.project, event.issue)}>Issue #{event.issue}</button>
           : <span className="link-unavailable">Issue unavailable</span>}
         {runId
-          ? <button className="text-link" type="button" onClick={() => onRun(runId)}>Run {shortId(runId)}</button>
+          ? <button className="text-link" type="button" onClick={() => onRun(runId, event.project || null, issueReady ? event.issue : null)}>Run {shortId(runId)}</button>
           : <span className="link-unavailable">Run unavailable</span>}
       </div>
     </article>
@@ -76,7 +76,7 @@ function TimelineItem({event, onIssue, onRun}) {
 function CoverageNote({data}) {
   const incomplete = Object.entries(data?.coverage || {}).filter(([key, value]) => key !== 'capacity_history_retained' && value && value.complete === false);
   if (!incomplete.length) return <p className="coverage-note">Aggregation uses structured observations in the selected range. Unknown durations are excluded; each verified project and issue is counted once.</p>;
-  return <p className="coverage-note warning-note">Incomplete coverage: {incomplete.map(([key, value]) => `${key} ${value.returned} of ${value.total}`).join(' · ')}. Metrics describe returned observations only.</p>;
+  return <p className="coverage-note warning-note">Incomplete coverage: {incomplete.map(([key, value]) => `${key} ${value.returned} of ${value.total ?? 'unknown'}`).join(' · ')}. Counts are lower bounds where outcomes are incomplete; unknown remains unavailable.</p>;
 }
 
 function CapacityCard({title, sample}) {
@@ -85,7 +85,7 @@ function CapacityCard({title, sample}) {
   return <article className="capacity-card">
     <p className="eyebrow">{title} utilisation</p>
     <strong>{used === null ? 'Unavailable' : `${used.toFixed(used % 1 ? 1 : 0)}%`}</strong>
-    <span>{sample.used === null && typeof sample.remaining === 'number' ? 'Derived from remaining capacity' : 'Latest recorded capacity sample'}</span>
+    <span>{typeof sample.used !== 'number' && typeof sample.remaining === 'number' ? 'Derived from remaining capacity' : 'Latest recorded capacity sample'} · {typeof sample.minutes === 'number' && sample.minutes > 0 ? `${sample.minutes.toLocaleString()} minute window` : `duration unavailable (${sample.window} label)`}</span>
     <div className="capacity-track" role="img" aria-label={used === null ? `${title} utilisation unavailable` : `${title} utilisation ${used}%`}>
       <span style={{width: `${Math.max(0, Math.min(100, used ?? 0))}%`}} />
     </div>
@@ -95,9 +95,9 @@ function CapacityCard({title, sample}) {
   </article>;
 }
 
-function CapacityChart({samples}) {
-  const short = samples.filter(item => ['primary', 'short_term'].includes(item.window) && typeof item.used === 'number').slice().sort((a, b) => Date.parse(a.sampled_at) - Date.parse(b.sampled_at)).slice(-30);
-  const weekly = samples.filter(item => ['secondary', 'weekly'].includes(item.window) && typeof item.used === 'number').slice().sort((a, b) => Date.parse(a.sampled_at) - Date.parse(b.sampled_at)).slice(-30);
+function CapacityChart({series}) {
+  const short = series.shortHistory.filter(item => typeof item.used === 'number');
+  const weekly = series.weeklyHistory.filter(item => typeof item.used === 'number');
   if (!short.length && !weekly.length) return <div className="chart-empty">No recorded utilisation samples in this range.</div>;
   const points = rows => rows.map((sample, index) => {
     const x = rows.length === 1 ? 320 : 32 + index * (576 / (rows.length - 1));
@@ -109,8 +109,8 @@ function CapacityChart({samples}) {
       {[0, 25, 50, 75, 100].map(mark => <g key={mark}><line x1="28" x2="620" y1={138 - mark * 1.2} y2={138 - mark * 1.2} className="chart-grid"/><text x="0" y={142 - mark * 1.2} className="chart-label">{mark}%</text></g>)}
       {short.length > 1 && <polyline points={points(short)} className="chart-short" />}
       {weekly.length > 1 && <polyline points={points(weekly)} className="chart-weekly" />}
-      {short.map((sample, i) => { const [x, y] = points(short).split(' ')[i].split(','); return <circle key={`s-${sample.event}-${sample.window}`} cx={x} cy={y} r="3.5" className="chart-short-dot"><title>{`Short term ${sample.used}% · ${dateLabel(sample.sampled_at)}`}</title></circle>; })}
-      {weekly.map((sample, i) => { const [x, y] = points(weekly).split(' ')[i].split(','); return <circle key={`w-${sample.event}-${sample.window}`} cx={x} cy={y} r="3.5" className="chart-weekly-dot"><title>{`Weekly ${sample.used}% · ${dateLabel(sample.sampled_at)}`}</title></circle>; })}
+      {short.map((sample, i) => { const [x, y] = points(short).split(' ')[i].split(','); return <circle key={`s-${sample.event}-${sample.window}`} cx={x} cy={y} r="3.5" className="chart-short-dot"><title>{`Short term · ${sample.minutes ? `${sample.minutes} minute window` : 'duration unavailable'} · ${sample.used}% · ${dateLabel(sample.sampled_at)}`}</title></circle>; })}
+      {weekly.map((sample, i) => { const [x, y] = points(weekly).split(' ')[i].split(','); return <circle key={`w-${sample.event}-${sample.window}`} cx={x} cy={y} r="3.5" className="chart-weekly-dot"><title>{`Weekly · ${sample.minutes ? `${sample.minutes} minute window` : 'duration unavailable'} · ${sample.used}% · ${dateLabel(sample.sampled_at)}`}</title></circle>; })}
     </svg>
     <div className="chart-legend"><span><i className="legend-short" /> Short term</span><span><i className="legend-weekly" /> Weekly</span><span>Service-wide samples · no agent allocation</span></div>
   </div>;
@@ -132,6 +132,7 @@ function DetailPanel({selected, detail, loading, error, onClose}) {
         <div><span>Attempt / retry origin</span><strong>{detail.run?.attempt ?? 'Unavailable'}{detail.run?.retry_of ? ` · retry of ${shortId(detail.run.retry_of)}` : ''}</strong></div>
         <div><span>Parent run</span><strong>{detail.run?.parent_run_id ? shortId(detail.run.parent_run_id) : 'Unavailable'}</strong></div>
       </div>}
+      {selected.kind === 'run' && detail.work?.length > 0 && <p className="detail-work">Linked work: {detail.work.map(item => `${item.project} · ${item.kind} ${item.value}`).join(' · ')}</p>}
       <h3>Recorded events <span className="count-tag">{detail.events?.length || 0}</span></h3>
       {detail.events?.length ? <ol className="detail-events">{detail.events.map(event => <li key={event.id}><time>{dateLabel(event.at)}</time><span>{String(event.kind).replaceAll('_', ' ')}</span><span>{event.state || 'Outcome unavailable'}</span></li>)}</ol> : <p>No linked structured events were recorded.</p>}
       {detail.coverage?.complete === false && <p className="warning-note">Detail is limited to the first 1,000 linked events.</p>}
@@ -151,6 +152,8 @@ export default function HistoryView() {
   const [detail, setDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
+  const [visibleEvents, setVisibleEvents] = useState(100);
+  const detailRequest = useRef(0);
   const range = useMemo(() => localRange(preset, new Date(), customFrom, customTo), [preset, customFrom, customTo]);
   const query = useMemo(() => {
     if (!range.valid) return '';
@@ -160,6 +163,7 @@ export default function HistoryView() {
   }, [range, filters]);
 
   useEffect(() => {
+    setVisibleEvents(100);
     if (!query) { setLoading(false); return undefined; }
     let active = true;
     const load = async () => {
@@ -178,6 +182,11 @@ export default function HistoryView() {
     return () => { active = false; clearInterval(interval); };
   }, [query]);
 
+  useEffect(() => {
+    detailRequest.current += 1;
+    setSelected(null); setDetail(null); setDetailError(''); setDetailLoading(false);
+  }, [filters.project]);
+
   const source = sourceState(data?.sources);
   const events = data?.events || [];
   const runs = data?.runs || [];
@@ -188,29 +197,41 @@ export default function HistoryView() {
   const verified = verifiedIssues(events);
   const cycles = cycleDurations(events);
   const stages = stageDurations(events);
-  const shortTerm = latestCapacity(samples, ['primary', 'short_term']);
-  const weekly = latestCapacity(samples, ['secondary', 'weekly']);
+  const capacity = capacityWindows(samples);
+  const shortTerm = capacity.shortTerm;
+  const weekly = capacity.weekly;
   const workerLimit = configuration.find(event => event.worker_limit !== null && event.worker_limit !== undefined)?.worker_limit;
   const reserve = configuration.find(event => event.reserve !== null && event.reserve !== undefined)?.reserve ?? shortTerm?.reserve ?? weekly?.reserve;
   const holdTimes = holds.map(hold => elapsedSeconds(hold)).filter(value => value !== null);
-  const totalHold = blockedDuration(holds);
+  const totalHold = blockedDuration(holds, Date.now(), range.valid ? range.start : null, range.valid ? range.end : null);
   const knownUsage = usage.filter(item => typeof item.tokens === 'number' && Number.isFinite(item.tokens) && item.tokens >= 0);
   const issuesInRange = data?.coverage?.events?.total ?? events.length;
   const stageEntries = STAGES.map(([key, label]) => [key, label, stages.get(key) || []]).filter(([, , values]) => values.length);
+  const reviewResults = reviewOutcomes(events);
+  const outcomeComplete = data?.coverage?.outcomes?.complete !== false;
+  const countLabel = count => outcomeComplete ? String(count) : count ? `≥${count}` : 'Unavailable';
 
   async function openDetail(next) {
-    setSelected(next); setDetail(null); setDetailError(''); setDetailLoading(true);
+    const request = ++detailRequest.current;
+    const scopedSelection = {...next, scopeProject: filters.project};
+    setSelected(scopedSelection); setDetail(null); setDetailError(''); setDetailLoading(true);
     const params = new URLSearchParams(next.kind === 'issue'
       ? {project: next.project, issue: String(next.issue)}
-      : {run_id: next.id});
+      : {run_id: next.id, ...(next.project ? {project: next.project} : {}), ...(next.issue !== null && next.issue !== undefined ? {issue: String(next.issue)} : {})});
     try {
       const response = await fetch(`/api/history/detail?${params}`, {cache: 'no-store'});
       if (!response.ok) throw new Error(`Request returned ${response.status}`);
-      setDetail(await response.json());
+      const result = await response.json();
+      if (request === detailRequest.current) setDetail(result);
     } catch {
-      setDetailError('Local detail request failed.');
-    } finally { setDetailLoading(false); }
+      if (request === detailRequest.current) setDetailError('Local detail request failed.');
+    } finally {
+      if (request === detailRequest.current) setDetailLoading(false);
+    }
   }
+
+  const visibleVerified = verified.slice().sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)).slice(0, 25);
+  const activeSelection = selected && canonicalProject(selected.scopeProject || '') === canonicalProject(filters.project || '') ? selected : null;
 
   return <section className="history-view" aria-labelledby="history-title">
     <div className="history-intro">
@@ -241,15 +262,16 @@ export default function HistoryView() {
 
     {apiError ? <div className="history-state-panel error-panel"><span className="state-icon" aria-hidden="true">!</span><div><h2>History could not be loaded</h2><p>{apiError}</p><button className="quiet-button" onClick={() => { setApiError(''); setLoading(true); setData(null); }}>Retry on next refresh</button></div></div>
       : loading && !data ? <div className="history-state-panel"><span className="state-spinner" aria-hidden="true"/><p>Loading structured history…</p></div>
-        : !events.length && !samples.length && !holds.length && !usage.length ? <div className="history-state-panel"><span className="state-icon" aria-hidden="true">—</span><div><h2>No recorded history for these filters</h2><p>Try a wider date range or clear a project, role or model filter. Missing observations remain unavailable rather than being estimated.</p></div></div>
+        : data?.available === false ? <div className="history-state-panel unavailable-panel"><span className="state-icon" aria-hidden="true">…</span><div><h2>History store is not initialized</h2><p>The local read-only history database is not available yet. No capacity or delivery observations have been measured; this state is not a zero reading.</p></div></div>
+          : !events.length && !samples.length && !configuration.length && !holds.length && !usage.length ? <div className="history-state-panel"><span className="state-icon" aria-hidden="true">—</span><div><h2>No recorded history for these filters</h2><p>Try a wider date range or clear a project, role or model filter. Missing observations remain unavailable rather than being estimated.</p></div></div>
           : <>
             <CoverageNote data={data} />
             <div className="history-metrics" aria-label="Delivery summary">
-              <article className="metric-card metric-primary"><span>Verified issues</span><strong>{verified.length}</strong><small>Unique project and issue pairs</small></article>
+              <article className="metric-card metric-primary"><span>Verified issues</span><strong>{countLabel(verified.length)}</strong><small>Unique project and issue pairs</small></article>
               <article className="metric-card"><span>Median cycle</span><strong>{durationLabel(median(cycles))}</strong><small>{cycles.length} measured · unknown excluded</small></article>
               <article className="metric-card"><span>Retries</span><strong>{retryCount(events, runs)}</strong><small>Explicit retry links in range</small></article>
-              <article className="metric-card"><span>Review outcomes</span><strong>{reviewOutcomes(events).reduce((sum, [, count]) => sum + count, 0)}</strong><small>{reviewOutcomes(events).length ? reviewOutcomes(events).map(([state, count]) => `${state.replaceAll('_', ' ')} ${count}`).join(' · ') : 'No review outcomes recorded'}</small></article>
-              <article className="metric-card"><span>CI failures</span><strong>{ciFailures(events)}</strong><small>Explicit failed, error or cancelled</small></article>
+              <article className="metric-card"><span>Review outcomes</span><strong>{countLabel(reviewResults.reduce((sum, [, count]) => sum + count, 0))}</strong><small>{reviewResults.length ? reviewResults.map(([state, count]) => `${state.replaceAll('_', ' ')} ${countLabel(count)}`).join(' · ') : outcomeComplete ? 'No terminal review outcomes recorded' : 'Outcome coverage unavailable'}</small></article>
+              <article className="metric-card"><span>CI failures</span><strong>{countLabel(ciFailures(events))}</strong><small>Explicit failed, error or cancelled</small></article>
             </div>
 
             <div className="history-columns">
@@ -262,11 +284,18 @@ export default function HistoryView() {
               <section className="history-section capacity-section" aria-labelledby="capacity-title">
                 <div className="section-heading"><div><p className="eyebrow">Historical samples</p><h2 id="capacity-title">Subscription capacity</h2></div><span className="subtle-count">{data?.coverage?.capacity?.total ?? 0} samples</span></div>
                 <div className="capacity-cards"><CapacityCard title="Short term" sample={shortTerm} /><CapacityCard title="Weekly" sample={weekly} /></div>
-                <CapacityChart samples={samples} />
+                <CapacityChart series={capacity} />
+                {capacity.unclassified && <p className="warning-note sampling-note">A primary capacity sample is present, but its window duration is unavailable. It is not labeled short term or weekly.</p>}
                 <div className="capacity-meta"><span>Worker limit <strong>{workerLimit ?? 'Unavailable'}</strong></span><span>Developer reserve <strong>{typeof reserve === 'number' ? `${reserve}%` : 'Unavailable'}</strong></span></div>
                 <p className="data-limit-note">Capacity is shared service evidence. It is not allocated to projects or agents. Resets are localised from recorded timestamps.</p>
               </section>
             </div>
+
+            <section className="history-section verified-section" aria-labelledby="verified-title">
+              <div className="section-heading"><div><p className="eyebrow">First explicit post-merge verification</p><h2 id="verified-title">Verified delivery records</h2></div><span className="subtle-count">{verified.length ? `${verified.length}${outcomeComplete ? '' : '+'} unique issues` : outcomeComplete ? 'None recorded' : 'Count unavailable'}</span></div>
+              {visibleVerified.length ? <ol className="verified-list">{visibleVerified.map(event => <li key={`${event.project}-${event.issue}`}><div><strong>{event.project} · issue #{event.issue}</strong><time>{dateLabel(event.at)}</time></div><button className="text-link" type="button" onClick={() => openDetail({kind: 'issue', project: event.project, issue: event.issue})}>Open issue detail</button>{event.run_id && <button className="text-link" type="button" onClick={() => openDetail({kind: 'run', id: event.run_id, project: event.project, issue: event.issue})}>Open run detail</button>}</li>)}</ol> : <p className="empty-inline">{outcomeComplete ? 'No explicit verified delivery evidence is present in this range.' : 'Delivery outcome evidence is incomplete; no verified count is available.'}</p>}
+              {verified.length > visibleVerified.length && <p className="data-limit-note">Showing the 25 newest unique deliveries; the metric includes all returned verified outcomes.</p>}
+            </section>
 
             <section className="history-section usage-section" aria-labelledby="usage-title">
               <div className="section-heading"><div><p className="eyebrow">Task usage attribution</p><h2 id="usage-title">Agent usage estimates</h2></div><span className="usage-total">{knownUsage.length ? `${numericUsageTotal(usage).toLocaleString()} known tokens` : 'Usage unavailable'}</span></div>
@@ -299,9 +328,9 @@ export default function HistoryView() {
 
             <section className="history-section timeline-section" aria-labelledby="timeline-title">
               <div className="section-heading"><div><p className="eyebrow">{issuesInRange.toLocaleString()} matching observations</p><h2 id="timeline-title">Activity timeline</h2></div><span className="subtle-count">Newest first</span></div>
-              {events.length ? <ol className="history-timeline">{events.map(event => <TimelineItem key={event.id} event={event} onIssue={(project, issue) => openDetail({kind: 'issue', project, issue})} onRun={id => openDetail({kind: 'run', id})} />)}</ol> : <p className="empty-inline">No activity events match the current scope. Capacity and hold records remain visible above where available.</p>}
+              {events.length ? <><ol className="history-timeline">{events.slice(0, visibleEvents).map(event => <TimelineItem key={event.id} event={event} onIssue={(project, issue) => openDetail({kind: 'issue', project, issue})} onRun={(id, project, issue) => openDetail({kind: 'run', id, project, issue})} />)}</ol>{visibleEvents < events.length && <button className="show-more-button" type="button" onClick={() => setVisibleEvents(count => Math.min(count + 100, events.length))}>Show 100 more of {events.length.toLocaleString()} retained observations</button>}</> : <p className="empty-inline">No activity events match the current scope. Capacity and hold records remain visible above where available.</p>}
             </section>
-            <DetailPanel selected={selected} detail={detail} loading={detailLoading} error={detailError} onClose={() => { setSelected(null); setDetail(null); }} />
+            <DetailPanel selected={activeSelection} detail={detail} loading={detailLoading} error={detailError} onClose={() => { detailRequest.current += 1; setSelected(null); setDetail(null); setDetailError(''); setDetailLoading(false); }} />
           </>}
   </section>;
 }
