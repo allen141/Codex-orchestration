@@ -269,3 +269,111 @@ class ObserverAttributionTests(unittest.TestCase):
             self.assertEqual(rows(db, "SELECT id FROM events ORDER BY id"), event_ids)
             self.assertEqual(rows(db, "SELECT * FROM run_sessions"), [("known-run", "known")])
             self.assertEqual(rows(db, "SELECT DISTINCT run_id FROM agent_usage"), [("known-run",)])
+
+    def test_run_level_launcher_repairs_legacy_reviews_without_event_launcher_fields(self):
+        observer = "coordinator-session"
+        run_ids = ["review-4-attempt-5", "review-13-attempt-1",
+                   "review-13-attempt-3", "review-13-attempt-4"]
+        append(self.log, *[
+            dict(time=index, event="observation", run_id=run_id, project=PROJECT,
+                 issue=4 if index == 1 else 13, role="independent_review", session_id=observer)
+            for index, run_id in enumerate(run_ids, 1)
+        ],
+        *[
+            dict(time=10+index, event="implementation", run_id=run_id,
+                 project=PROJECT, issue=4 if index == 1 else 13,
+                 role="implementation", launcher_type="coordinator", launcher_id=observer)
+            for index, run_id in enumerate(run_ids, 1)
+        ],
+        dict(time=20, event="launch_failed", run_id=run_ids[0], project=PROJECT,
+             issue=4, role="independent_review", launcher_type="coordinator",
+             launcher_id=observer, session_id=observer, worker_session_id=None, thread_id=None),
+        dict(time=21, event="launch_confirmed", run_id=run_ids[1], project=PROJECT,
+             issue=13, role="independent_review", launcher_type="coordinator",
+             launcher_id=observer, worker_session_id="review-worker-1", thread_id="review-worker-1"),
+        dict(time=22, event="launch_confirmed", run_id=run_ids[2], project=PROJECT,
+             issue=13, role="independent_review", launcher_type="coordinator",
+             launcher_id=observer, worker_session_id="review-worker-3", thread_id="review-worker-3"),
+        dict(time=23, event="launch_confirmed", run_id=run_ids[3], project=PROJECT,
+             issue=13, role="independent_review", launcher_type="coordinator",
+             launcher_id=observer, worker_session_id="review-worker-4", thread_id="review-worker-4"),
+        dict(time=24, event="observation", run_id="session:coordinator-session",
+             project=PROJECT, issue=4, role="coordinator", session_id=observer))
+        self.publish()
+
+        # Rehearse upgrade from a previous projection with stale memberships.
+        previous = self.root / "previous-projection.sqlite"
+        shutil.copyfile(self.projection, previous)
+        with closing(sqlite3.connect(previous)) as db, db:
+            db.execute("DROP VIEW run_work")
+            db.execute("DROP VIEW event_run_sessions")
+            db.execute("DROP TABLE event_session_attribution")
+            db.executemany("INSERT OR IGNORE INTO run_sessions VALUES(?,?)",
+                           ((run_id, observer) for run_id in run_ids))
+        shutil.copyfile(previous, self.checkpoint)
+        shutil.copyfile(previous, self.service)
+        with closing(sqlite3.connect(self.checkpoint)) as db, db:
+            db.execute("CREATE VIEW event_run_sessions AS SELECT id AS event,run_id,session,observer_session "
+                       "FROM events WHERE run_id IS NOT NULL")
+        shutil.copyfile(self.checkpoint, self.service)
+
+        with closing(connect(self.checkpoint)) as db:
+            memberships = rows(db, "SELECT run_id,session FROM run_sessions ORDER BY run_id,session")
+            self.assertEqual(memberships, [(run_ids[1], "review-worker-1"),
+                                           (run_ids[2], "review-worker-3"),
+                                           (run_ids[3], "review-worker-4"),
+                                           ("session:coordinator-session", "coordinator-session")])
+            self.assertEqual(rows(db, "SELECT count(*) FROM events"), [(14,)])
+
+        with patch.object(api, "SOURCE_DB", str(previous)):
+            for _ in range(3):
+                self.collect()
+        with closing(connect(self.service)) as db:
+            self.assertEqual(rows(db, "SELECT run_id,session FROM run_sessions ORDER BY run_id,session"),
+                             [(run_ids[1], "review-worker-1"),
+                              (run_ids[2], "review-worker-3"),
+                              (run_ids[3], "review-worker-4"),
+                              ("session:coordinator-session", "coordinator-session")])
+            self.assertEqual(rows(db, "SELECT count(*) FROM events"), [(14,)])
+            self.assertEqual(rows(db, "SELECT run_id FROM runs WHERE run_id IS NULL"), [])
+
+    def test_null_sessions_are_removed_and_filtered_from_old_snapshots(self):
+        observer = "real-coordinator"
+        append(self.log,
+               dict(time=1, run_id="real-run", project=PROJECT, issue=5,
+                    event="launch_confirmed", worker_session_id="real-worker",
+                    thread_id="real-worker"))
+        self.publish()
+
+        # Construct an older sanitized snapshot with anonymous session rows.
+        previous = self.root / "previous-projection.sqlite"
+        shutil.copyfile(self.projection, previous)
+        with closing(sqlite3.connect(previous)) as db, db:
+            db.execute("DROP VIEW run_work")
+            db.execute("DROP VIEW event_run_sessions")
+            db.execute("DROP TABLE event_session_attribution")
+            db.executemany("INSERT INTO sessions(session,channel,parent_session,created_at,last_activity) "
+                           "VALUES(NULL,?,?,?,?)", [(None, None, None, None)] * 5)
+            db.execute("INSERT INTO sessions(session,channel,parent_session,created_at,last_activity) "
+                       "VALUES(?,?,?,?,?)", (observer, "cli", None, "then", "now"))
+        shutil.copyfile(previous, self.service)
+
+        with closing(connect(self.service)) as db:
+            self.assertEqual(rows(db, "SELECT session FROM sessions WHERE session IS NULL"), [])
+            self.assertEqual(rows(db, "SELECT session FROM sessions WHERE session=?", (observer,)), [(observer,)])
+            self.assertEqual(rows(db, "SELECT run_id FROM runs WHERE run_id IS NULL"), [])
+
+        with patch.object(api, "SOURCE_DB", str(previous)):
+            counts = []
+            for _ in range(4):
+                self.collect()
+                with closing(connect(self.service)) as db:
+                    counts.append((rows(db, "SELECT count(*) FROM sessions WHERE session IS NULL")[0][0],
+                                   rows(db, "SELECT count(*) FROM runs WHERE run_id IS NULL")[0][0],
+                                   rows(db, "SELECT session FROM sessions WHERE session=?", (observer,))))
+            self.assertEqual(counts, [(0, 0, [(observer,)])] * 4)
+
+        with closing(sqlite3.connect(previous)) as db:
+            self.assertEqual(rows(db, "SELECT count(*) FROM sessions WHERE session IS NULL"), [(5,)])
+            self.assertEqual(rows(db, "SELECT session FROM sessions WHERE session=?", ("real-worker",)),
+                             [("real-worker",)])

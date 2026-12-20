@@ -74,6 +74,9 @@ def reconcile_run_sessions(db):
     """)
     columns = [column[0] for column in missing.description]
     db.executemany(UPSERT_RUN, (dict(zip(columns, row)) for row in missing.fetchall()))
+    # SQLite permits repeated NULL primary keys. These rows cannot identify a
+    # session and only create anonymous entries in the derived runs view.
+    db.execute("DELETE FROM sessions WHERE session IS NULL")
     db.execute("""
         INSERT OR IGNORE INTO run_sessions
         SELECT e.run_id, e.session FROM event_run_sessions e

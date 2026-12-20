@@ -63,6 +63,9 @@ the same arguments. Run `python -m unittest tests.test_import` for the fixture s
   It repairs derived run membership and usage attribution on database open.
   The service also rebuilds those links from the combined event evidence on
   each import, including when the projector still runs the previous release.
+  Legacy coordinator reviews can use the run-level launcher when the event
+  itself has no launcher fields. Rows without a session ID are removed during
+  migration and skipped when an older projection is merged.
 * `hold_intervals` orders explicit hold start/end events and boolean
   dispatch/merge observations by evidence time. The first observed active
   state may be later than the real start. Open intervals have no end.

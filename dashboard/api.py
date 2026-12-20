@@ -74,7 +74,10 @@ def merge_projection(db, source_path):
                             last_activity=CASE WHEN main.sessions.last_activity IS NULL
                                 OR excluded.last_activity > main.sessions.last_activity
                                 THEN excluded.last_activity ELSE main.sessions.last_activity END"""
-                    sql = "INSERT INTO main."+table+" ("+names+") SELECT "+names+" FROM projection."+table+" WHERE 1 ON CONFLICT ("+",".join('"'+k+'"' for k in keys)+") DO UPDATE SET "+updates+predicate
+                    filter_null_sessions = " AND session IS NOT NULL" if table == "sessions" else ""
+                    sql = ("INSERT INTO main."+table+" ("+names+") SELECT "+names+
+                           " FROM projection."+table+" WHERE 1"+filter_null_sessions+
+                           " ON CONFLICT ("+",".join('"'+k+'"' for k in keys)+") DO UPDATE SET "+updates+predicate)
                 db.execute(sql)
             if db.execute("SELECT 1 FROM projection.sqlite_master WHERE type='table' "
                           "AND name='event_session_attribution'").fetchone():

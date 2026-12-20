@@ -191,6 +191,7 @@ def connect(database):
             # Refresh derived views and links in the same upgrade transaction.
             db.executescript("BEGIN; DROP VIEW IF EXISTS session_status; "
                              "DROP VIEW IF EXISTS task_elapsed; DROP VIEW IF EXISTS run_work; "
+                             "DROP VIEW IF EXISTS event_run_sessions; "
                              + Path(__file__).with_name("schema.sql").read_text())
             reconcile_run_sessions(db)
     except Exception:
@@ -240,4 +241,5 @@ def reconcile(db, state, artifacts, homes=(), docker_homes=(), github=()):
                           ON CONFLICT(source) DO UPDATE SET checked=excluded.checked,
                           succeeded=coalesce(excluded.succeeded,succeeded),error=excluded.error""",
                        (fingerprint(os.fsencode(root)), checked, None if error else checked, error))
+        reconcile_run_sessions(db)
     return db.execute("SELECT count(*) FROM sources WHERE error IS NOT NULL OR rejected>0").fetchone()[0]

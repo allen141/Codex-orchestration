@@ -63,13 +63,15 @@ CREATE TABLE IF NOT EXISTS event_session_attribution (
 CREATE VIEW IF NOT EXISTS event_run_sessions AS
 WITH recorded AS (
     SELECT e.id, e.run_id, e.session, e.observer_session,
-           e.origin='log' AND e.launcher_type='coordinator' AND e.session=e.launcher_id
-               AND e.run_id <> 'session:' || e.session AND e.observer_session IS NULL
+           e.origin='log' AND e.run_id <> 'session:' || e.session AND e.observer_session IS NULL
+               AND (e.launcher_type='coordinator' AND e.session=e.launcher_id OR
+                    (e.launcher_type IS NULL AND e.launcher_id IS NULL
+                     AND r.launcher_type='coordinator' AND e.session=r.launcher_id))
                AND (e.kind IN ('launch_requested','launch_failed') OR
                     (e.kind IN ('observation','implementation','independent_review') AND
                      e.role IN ('implementation','implementer','independent_review','reviewer')))
                AS legacy_observer
-    FROM events e WHERE e.run_id IS NOT NULL
+    FROM events e LEFT JOIN agent_runs r ON r.run_id=e.run_id WHERE e.run_id IS NOT NULL
 )
 SELECT r.id AS event, r.run_id,
        CASE WHEN a.event IS NOT NULL THEN a.session
