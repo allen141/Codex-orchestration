@@ -223,6 +223,40 @@ def history(project: Optional[str] = None, issue: Optional[int] = None, feature:
     args += [project, project, issue, issue, min(limit,2000)]
     return query(sql, args)
 
+def _history_bound(value):
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        raise HTTPException(status_code=422, detail="history bounds must be ISO 8601 timestamps")
+    if parsed.tzinfo is None:
+        raise HTTPException(status_code=422, detail="history bounds must include a timezone")
+    return parsed.astimezone(timezone.utc).isoformat()
+
+@app.get("/api/history/delivery")
+def delivery_history(start: Optional[str] = None, end: Optional[str] = None,
+                     project: Optional[str] = None, role: Optional[str] = None,
+                     model: Optional[str] = None):
+    """Bounded, structured D05 history. All reads remain local and read-only."""
+    from history.delivery import delivery
+    start_at, end_at = _history_bound(start), _history_bound(end)
+    if start_at and end_at and datetime.fromisoformat(start_at) >= datetime.fromisoformat(end_at):
+        raise HTTPException(status_code=422, detail="history end must be later than start")
+    return delivery(query, start=start_at, end=end_at,
+                    project=project or None, role=role or None, model=model or None)
+
+@app.get("/api/history/detail")
+def history_detail(project: Optional[str] = None, issue: Optional[int] = None,
+                   run_id: Optional[str] = None):
+    """Expose linked issue and run evidence from the local history database."""
+    from history.delivery import detail
+    if issue is not None and not project:
+        raise HTTPException(status_code=422, detail="issue detail requires a project")
+    if issue is None and not run_id:
+        raise HTTPException(status_code=422, detail="issue or run detail is required")
+    return detail(query, project=project, issue=issue, run_id=run_id)
+
 @app.get("/api/capacity")
 def capacity(project: Optional[str] = None, issue: Optional[int] = None, feature: Optional[str] = None):
     sql = "SELECT c.* FROM capacity c JOIN events e ON e.id=c.event"
