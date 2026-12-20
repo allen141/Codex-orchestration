@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 import api
 from history.collector import connect
+from history.delivery import delivery
 
 
 class DeliveryHistoryTests(unittest.TestCase):
@@ -213,6 +214,89 @@ class DeliveryHistoryTests(unittest.TestCase):
         all_projects = self.client.get("/api/history/delivery", params={"start": params["start"], "end": params["end"]}).json()
         self.assertGreaterEqual(all_projects["coverage"]["outcomes"]["total"], 12)
         self.assertTrue(all_projects["coverage"]["outcomes"]["complete"])
+
+    def test_usage_attribution_scales_without_correlated_lookups_or_row_multiplication(self):
+        db = connect(api.DB)
+        events = []
+        usage = []
+        sessions = [(f'session-{i:03d}', 'worker') for i in range(159)]
+        runs = [(f'run-{i:03d}', None, i + 1) for i in range(190)]
+        for i in range(7600):
+            event = f'usage-event-{i:05d}'
+            session = 'session-150' if i >= 7590 else f'session-{i % 159:03d}'
+            run = None if i >= 7590 else f'run-{i % 190:03d}'
+            # Sparse direct fields force run and turn context attribution.
+            events.append((event, f'turn-{i:05d}', 'token_count',
+                           f'2026-12-18T{i // 3600:02d}:{(i // 60) % 60:02d}:{i % 60:02d}Z',
+                           'rollout', None, None, session, run, None,
+                           'implementer' if i >= 7590 else None, None, None))
+            usage.append((event, session, run, i % 400, 'estimate', f'task-{i:05d}'))
+        for i in range(7700):
+            events.append((f'ordinary-{i:05d}', None, 'task_started',
+                           f'2026-12-19T{i // 3600:02d}:{(i // 60) % 60:02d}:{i % 60:02d}Z',
+                           'rollout', None, None, None, None, None, None, None, 'started'))
+        with db:
+            db.execute("DELETE FROM agent_usage")
+            db.executemany("INSERT INTO sessions(session,channel) VALUES(?,?)", sessions)
+            db.executemany("INSERT INTO agent_runs(run_id,retry_of,attempt) VALUES(?,?,?)", runs)
+            db.executemany(
+                "INSERT INTO events(id,event_id,kind,at,origin,project,issue,session,run_id,attempt,role,model,state) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", events)
+            db.executemany(
+                "INSERT INTO agent_usage(event,session,run_id,tokens,measurement,source_event) "
+                "VALUES(?,?,?,?,?,?)", usage)
+            db.executemany("INSERT INTO run_sessions(run_id,session) VALUES(?,?)",
+                           [(f'run-{i:03d}', f'session-{i:03d}') for i in range(58)])
+            db.executemany("INSERT INTO run_sessions(run_id,session) VALUES(?,?)",
+                           [('run-150', 'session-150'), ('run-151', 'session-150')])
+            db.executemany("INSERT INTO work(event,project,kind,value) VALUES(?,?,?,?)", [
+                (f'usage-event-{i:05d}', 'codex_orchestration' if i % 2 else 'meal_tracker', 'issue', str(i))
+                for i in range(78)])
+            db.execute("INSERT INTO work(event,project,kind,value) VALUES(?,?,?,?)",
+                       ('usage-event-00191', 'meal_tracker', 'issue', 'duplicate-project'))
+            db.executemany(
+                "INSERT INTO events(id,event_id,kind,at,origin,session,run_id,role,model) "
+                "VALUES(?,?, 'turn_context',?,'rollout',?,?,?,?)",
+                [(f'context-{i:05d}', f'turn-{i:05d}', '2026-12-18T00:00:00Z',
+                  ('session-150' if i >= 7590 else f'session-{i % 159:03d}'),
+                  (None if i >= 7590 else f'run-{i % 190:03d}'), 'implementer', 'gpt-6-luna')
+                 for i in range(7600)])
+        captured = []
+
+        def select(sql, args=()):
+            if 'count(*) OVER() AS total_count' in sql:
+                captured.append((sql, tuple(args)))
+            return [dict(row) for row in db.execute(sql, args).fetchall()]
+
+        result = delivery(select, start='2026-12-18T00:00:00Z', end='2026-12-19T00:00:00Z')
+        self.assertEqual(len(captured), 1, 'usage page and total should be read in one pass')
+        self.assertEqual(result['coverage']['usage'], {'total': 7600, 'returned': 2000, 'complete': False})
+        self.assertEqual(len({row['event'] for row in result['usage']}), 2000)
+        self.assertTrue(all(row['tokens'] is not None for row in result['usage']))
+        plan = db.execute('EXPLAIN QUERY PLAN ' + captured[0][0], captured[0][1]).fetchall()
+        details = ' '.join(row[-1].upper() for row in plan)
+        # The run_work view has one scope-resolution subquery per work row;
+        # the previous six correlated lookups per usage row are absent.
+        self.assertLessEqual(details.count('CORRELATED SCALAR SUBQUERY'), 1)
+
+        scoped = delivery(select, start='2026-12-18T00:00:00Z', end='2026-12-19T00:00:00Z',
+                          project='codex_orchestration')
+        self.assertEqual(scoped['coverage']['usage']['total'], 1520)
+        self.assertTrue(all(row['project'] == 'allen141/Codex-orchestration' for row in scoped['usage']))
+        unambiguous = delivery(select, start='2026-12-18T00:00:00Z', end='2026-12-19T00:00:00Z',
+                               role='implementer', model='gpt-6-luna')
+        self.assertEqual(unambiguous['coverage']['usage']['total'], 7600)
+        self.assertTrue(all(row['role'] == 'implementer' and row['model'] == 'gpt-6-luna'
+                            for row in unambiguous['usage']))
+        ambiguous = [row for row in result['usage'] if row['run_id'] == 'run-001']
+        self.assertTrue(ambiguous)
+        self.assertTrue(all(row['project'] is None and row['project_attribution'] == 'unavailable'
+                            for row in ambiguous))
+        unassigned = [row for row in result['usage'] if row['run_id'] is None]
+        self.assertEqual(len(unassigned), 10)
+        self.assertTrue(all(row['project'] is None and row['project_attribution'] == 'unavailable'
+                            and row['model'] == 'gpt-6-luna' for row in unassigned))
+        db.close()
 
 
 if __name__ == "__main__":
