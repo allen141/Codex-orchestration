@@ -85,6 +85,16 @@ class EventsTest(unittest.TestCase):
             self.assertEqual(db.execute("select lifecycle_status from session_status where session='cli'").fetchone()[0], "terminated")
             db.close()
 
+    def test_safe_branch_evidence_is_projected_and_invalid_refs_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = connect(Path(tmp) / "db.sqlite")
+            db.execute("INSERT INTO sources(source,kind,checked) VALUES('s','log','now')")
+            record(db, "s", "log", {"run_id": "run-branch", "branch": "codex/overview-fix", "role": "reviewer", "revision": 3}, kind="implementation", at="2026-03-01T00:00:00Z")
+            record(db, "s", "log", {"run_id": "run-invalid", "branch": "../../secret"}, kind="implementation", at="2026-03-01T00:00:00Z")
+            self.assertEqual(db.execute("SELECT branch FROM events WHERE run_id='run-branch'").fetchone()[0], "codex/overview-fix")
+            self.assertIsNone(db.execute("SELECT branch FROM events WHERE run_id='run-invalid'").fetchone()[0])
+            db.close()
+
     def test_elapsed_pairs_by_session_turn_replays_and_upgrades_old_view(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "db.sqlite"

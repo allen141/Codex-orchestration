@@ -3,7 +3,7 @@
 import hashlib
 import json
 
-from .fields import first, flag, identifier, items, number, obj, percent, sha, tag, timestamp
+from .fields import first, flag, identifier, items, number, obj, percent, sha, tag, timestamp, branch_name
 
 
 def project_of(data):
@@ -101,6 +101,7 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
         pr=first(data, number, "pr", "pr_number") or context.get("pr"),
         sha=first(data, sha, "commit", "head", "local_commit", "remote_commit",
                   "observed_head", "git_sha", "merge_commit"),
+        branch=first(data, branch_name, "branch", "head_ref", "branch_name"),
         session=(first(data, identifier, "worker_session_id", "thread_id")
                  if run and ("worker_session_id" in data or "thread_id" in data) else session),
         observer_session=observer if observer != session else None,
@@ -229,7 +230,8 @@ def rollout(db, source, data, session, docker):
         fields = dict(channel=channel(payload.get("source"), docker),
                       parent_thread_id=payload.get("parent_thread_id") or spawn.get("parent_thread_id"),
                       model=payload.get("model"), role=payload.get("agent_role"),
-                      git_sha=obj(payload.get("git")).get("commit_hash"))
+                      git_sha=obj(payload.get("git")).get("commit_hash"),
+                      branch=obj(payload.get("git")).get("branch"))
         at = timestamp(payload.get("timestamp")) or at
     elif kind == "turn_context":
         fields = dict(model=payload.get("model"), effort=payload.get("effort"))

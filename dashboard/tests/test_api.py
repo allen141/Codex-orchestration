@@ -57,16 +57,53 @@ class ApiTests(unittest.TestCase):
             db.execute("INSERT INTO events(id,kind,at,origin,session,model,effort) VALUES('interactive-free-event','task_started','2026-03-01T00:01:00Z','session','interactive-free','fixture-model','high')")
             db.execute("INSERT INTO sessions(session,channel,created_at,last_activity) VALUES('interactive-linked','cli','2026-03-01T00:00:00Z','2026-03-01T00:01:00Z')")
             db.execute("INSERT INTO run_sessions(run_id,session) VALUES('run-a','interactive-linked')")
-            db.execute("INSERT INTO events(id,kind,at,origin,session,model,effort) VALUES('interactive-linked-event','task_started','2026-03-01T00:01:00Z','session','interactive-linked','fixture-model','medium')")
+            db.execute("INSERT INTO events(id,kind,at,origin,event_id,session,role,model,effort,revision,attempt,pr,branch) VALUES('interactive-linked-event','task_started','2026-03-01T00:01:00Z','session','turn-live','interactive-linked','reviewer','fixture-model','medium',4,2,88,'codex/review-work')")
+            db.execute("INSERT INTO sessions(session,channel,created_at,last_activity) VALUES('interactive-linked-two','cli','2026-03-01T00:00:00Z','2026-03-01T00:02:00Z')")
+            db.execute("INSERT INTO run_sessions(run_id,session) VALUES('run-a','interactive-linked-two')")
+            db.execute("INSERT INTO events(id,kind,at,origin,session,role,model,effort) VALUES('interactive-linked-two-event','turn_context','2026-03-01T00:02:00Z','session','interactive-linked-two','implementer','second-model','high')")
         db.close()
         all_agents = {x['run_id']: x for x in api.agents()}
         self.assertIn('session:interactive-free', all_agents)
         self.assertEqual(all_agents['session:interactive-free']['sessions'][0]['channel'], 'ide')
         self.assertEqual(all_agents['session:interactive-free']['sessions'][0]['model'], 'fixture-model')
-        self.assertEqual(all_agents['run-a']['sessions'][0]['session'], 'interactive-linked')
+        self.assertEqual({x['session'] for x in all_agents['run-a']['sessions']}, {'interactive-linked', 'interactive-linked-two'})
+        self.assertIn('reviewer', all_agents['run-a']['roles'])
+        self.assertIn('implementer', all_agents['run-a']['roles'])
+        self.assertIn('second-model', all_agents['run-a']['models'])
+        self.assertEqual(all_agents['run-a']['role'], 'reviewer')
+        self.assertEqual(all_agents['run-a']['revision'], 4)
+        self.assertEqual(all_agents['run-a']['attempt'], 2)
+        self.assertEqual(all_agents['run-a']['pr'], 88)
+        self.assertEqual(all_agents['run-a']['branch'], 'codex/review-work')
+        self.assertEqual(all_agents['run-a']['current_turn_id'], 'turn-live')
+        self.assertEqual(all_agents['run-a']['task_description'], None)
+        self.assertEqual(all_agents['run-b']['role'], None)
+        self.assertEqual(all_agents['run-b']['branch'], None)
         self.assertNotIn('session:interactive-free', [x['run_id'] for x in api.agents(project='example/repo')])
         self.assertNotIn('run-b', [x['run_id'] for x in api.agents(project='example/repo')])
         self.assertEqual([x['run_id'] for x in api.agents(project='example/repo', issue=8)], ['run-a'])
+
+    def test_overview_returns_structured_queue_blocker_ci_deploy_hold_and_github(self):
+        from history.collector import connect
+        db = connect(api.DB)
+        with db:
+            for event_id, kind, at, state in (("q-1", "queue", "2026-03-01T00:00:00Z", "queued"),
+                                               ("block-1", "blocked", "2026-03-01T00:01:00Z", "blocked"),
+                                               ("ci-1", "ci", "2026-03-01T00:02:00Z", "failure"),
+                                               ("deploy-1", "deployment", "2026-03-01T00:03:00Z", "failed"),
+                                               ("hold-1", "hold_start", "2026-03-01T00:04:00Z", "active")):
+                db.execute("INSERT INTO events(id,kind,at,origin,project,issue,state) VALUES(?,?,?,'log','example/repo',8,?)", (event_id, kind, at, state))
+            db.execute("INSERT INTO holds VALUES('hold-1','dispatch','',0,1,'capacity','coordinator')")
+            db.execute("INSERT INTO github(project,kind,number,state,updated_at,conclusion,branch) VALUES('example/repo','prs',88,'open','2026-03-01T00:05:00Z',NULL,'codex/review-work')")
+            db.execute("INSERT INTO github(project,kind,number,state,updated_at,conclusion) VALUES('example/repo','ci',9,'completed','2026-03-01T00:06:00Z','failure')")
+        db.close()
+        result = api.overview(project='example/repo', issue=8)
+        self.assertEqual([x['state'] for x in result['queue']], ['queued'])
+        self.assertEqual(result['signals']['blockers']['state'], 'blocked')
+        self.assertEqual(result['signals']['ci']['state'], 'failure')
+        self.assertEqual(result['signals']['deployment']['state'], 'failed')
+        self.assertEqual(result['holds'][0]['cause'], 'capacity')
+        self.assertTrue(any(x['kind'] == 'prs' and x['branch'] == 'codex/review-work' for x in result['github']))
 
     def test_github_error_keeps_health_degraded_after_local_success(self):
         api.refresh.update(local_success=api.now(),github_success=api.now(),local_error=None,github_error='GitHub collection failed: HTTPError')

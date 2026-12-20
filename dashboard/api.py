@@ -243,6 +243,33 @@ def freshness(kind: Optional[str] = None):
     rows = query("SELECT kind,checked,succeeded,error FROM sources WHERE (? IS NULL OR kind=?) ORDER BY checked DESC", (kind,kind))
     return [{**x,"age_seconds": max(0,int((datetime.now(timezone.utc)-datetime.fromisoformat(x["checked"].replace('Z','+00:00'))).total_seconds())) if x["checked"] else None, "stale": not x["checked"] or (datetime.now(timezone.utc)-datetime.fromisoformat(x["checked"].replace('Z','+00:00'))).total_seconds()>300} for x in rows]
 
+@app.get("/api/overview")
+def overview(project: Optional[str] = None, feature: Optional[str] = None, issue: Optional[int] = None):
+    history_rows = history(project=project, feature=feature, issue=issue, limit=1000)
+    queue = [x for x in history_rows if x["kind"] in ("queue", "queued")]
+    queue.sort(key=lambda x: (x.get("at") or "", x.get("id") or ""))
+    signals = {}
+    aliases = {"blockers": ("blocked", "blocker", "hold_start", "hold_started", "hold_end", "hold_ended"),
+               "decisions": ("decision",), "review": ("review", "independent_review"),
+               "ci": ("ci",), "deployment": ("deployment", "deploy", "post_merge", "post_merge_verification")}
+    for name, kinds in aliases.items():
+        found = [x for x in history_rows if x["kind"] in kinds]
+        signals[name] = found[0] if found else None
+    gh = query("SELECT project,kind,number,state,updated_at,milestone,parent,sha,conclusion,draft,branch FROM github WHERE (? IS NULL OR project=?) ORDER BY updated_at DESC LIMIT 500", (project, project))
+    if issue is not None:
+        linked_prs = {x["pr"] for x in history_rows if x.get("pr") is not None}
+        gh = [x for x in gh if x["number"] == issue or (x["kind"] == "prs" and x["number"] in linked_prs)
+              or x["kind"] in ("ci", "milestones")]
+    if feature:
+        scoped_projects = {x["project"] for x in history_rows if x.get("project")}
+        gh = [x for x in gh if x["project"] in scoped_projects]
+    hold_sql = "SELECT kind,project,issue,started_at,ended_at,cause,actor FROM hold_intervals WHERE (? IS NULL OR project='' OR project=?) AND (? IS NULL OR issue=0 OR issue=?)"
+    holds_data = query(hold_sql, (project, project, issue, issue))
+    source_status = freshness()
+    return {"queue": queue, "signals": signals, "github": gh, "holds": holds_data,
+            "stale_sources": [x for x in source_status if x["stale"]],
+            "capacity": capacity(project=project, feature=feature, issue=issue)}
+
 @app.get("/api/agents")
 def agents(project: Optional[str] = None, feature: Optional[str] = None, issue: Optional[int] = None):
     runs = query("SELECT * FROM runs")
@@ -287,20 +314,54 @@ def agents(project: Optional[str] = None, feature: Optional[str] = None, issue: 
         session_details = []
         for session_id in session_ids:
             record = session_by_id.get(session_id, {"session": session_id})
-            latest = query("SELECT kind,at,model,effort,role FROM events WHERE session=? ORDER BY at DESC,rowid DESC LIMIT 1", (session_id,))
+            latest = query("SELECT kind,at,event_id FROM events WHERE session=? ORDER BY at DESC,rowid DESC LIMIT 1", (session_id,))
             detail = {**record, **statuses.get(session_id, {}), "session": session_id}
-            if latest: detail.update({"last_event": latest[0]["kind"], "last_observation": latest[0]["at"], "model": latest[0]["model"], "reasoning_effort": latest[0]["effort"], "role": latest[0]["role"]})
+            if latest: detail.update({"last_event": latest[0]["kind"], "last_observation": latest[0]["at"], "current_turn_id": statuses.get(session_id, {}).get("latest_turn_id") or latest[0]["event_id"]})
+            for column, label in (("role", "role"), ("model", "model"), ("effort", "reasoning_effort")):
+                value = query("SELECT " + column + " AS value FROM events WHERE session=? AND " + column + " IS NOT NULL ORDER BY at DESC,rowid DESC LIMIT 1", (session_id,))
+                if value: detail[label] = value[0]["value"]
             session_details.append(detail)
         run_work = mapped.get(run_id, []) if run_id in chosen else []
         visible_work = [x for x in run_work if not project or x["project"] == project]
         primary_session = session_details[0] if len(session_details) == 1 else {}
+        session_lifecycles = [x.get("lifecycle_status") for x in session_details]
+        aggregate_lifecycle = ("potentially_stalled" if "potentially_stalled" in session_lifecycles else
+                               "running" if "running" in session_lifecycles else
+                               "unknown" if "unknown" in session_lifecycles or not session_lifecycles else "terminated")
+        session_clause = ""
+        evidence_args = [run_id]
+        if session_ids:
+            session_clause = " OR session IN (" + ",".join("?" for _ in session_ids) + ")"
+            evidence_args.extend(session_ids)
+        evidence = query("SELECT kind,at,event_id,role,model,effort,revision,attempt,pr,branch,project,issue FROM events WHERE run_id=?" + session_clause + " ORDER BY at DESC,rowid DESC LIMIT 100", evidence_args)
+        if not unfiltered and visible_work:
+            allowed_projects = {x["project"] for x in visible_work}
+            allowed_issues = {int(x["value"]) for x in visible_work if x["kind"] == "issue" and x["value"].isdigit()}
+            evidence = [event for event in evidence if (not event.get("project") or event["project"] in allowed_projects)
+                        and (not event.get("issue") or not allowed_issues or event["issue"] in allowed_issues)]
+        def latest_field(name):
+            return next((event[name] for event in evidence if event.get(name) is not None), None)
+        roles = list(dict.fromkeys(event["role"] for event in evidence if event.get("role")))
+        models = list(dict.fromkeys(event["model"] for event in evidence if event.get("model")))
+        effort_values = list(dict.fromkeys(event["effort"] for event in evidence if event.get("effort")))
+        project_name = next((x["project"] for x in visible_work), None)
+        issue_number = next((int(x["value"]) for x in visible_work if x["kind"] == "issue" and x["value"].isdigit()), None)
+        pr_number = latest_field("pr")
+        github_pr = query("SELECT branch,state,draft FROM github WHERE project=? AND kind='prs' AND number=?", (project_name, pr_number)) if project_name and pr_number else []
+        branch_value = latest_field("branch") or (github_pr[0]["branch"] if github_pr else None)
         result.append({**r, "session": session_ids[0] if len(session_ids) == 1 else None,
-                       "sessions": session_details, "lifecycle_status": primary_session.get("lifecycle_status", "unknown"),
-                       "model": primary_session.get("model"), "reasoning_effort": primary_session.get("reasoning_effort"),
-                       "last_observation": primary_session.get("last_observation"), "elapsed_seconds": primary_session.get("elapsed_seconds"),
-                       "work": visible_work,
-                       "project": next((x["project"] for x in visible_work), None),
-                       "issue": next((int(x["value"]) for x in visible_work if x["kind"] == "issue" and x["value"].isdigit()), None),
+                       "sessions": session_details, "roles": roles, "models": models, "reasoning_efforts": effort_values,
+                       "role": latest_field("role") or primary_session.get("role"),
+                       "model": latest_field("model") or primary_session.get("model"),
+                       "reasoning_effort": latest_field("effort") or primary_session.get("reasoning_effort"),
+                       "revision": latest_field("revision"), "attempt": latest_field("attempt") or r.get("attempt"),
+                       "pr": pr_number, "branch": branch_value,
+                       "lifecycle_status": aggregate_lifecycle,
+                       "last_observation": latest_field("at") or primary_session.get("last_observation"),
+                       "current_turn_id": primary_session.get("current_turn_id") or next((e["event_id"] for e in evidence if e["event_id"]), None),
+                       "current_activity": primary_session.get("last_event") or (evidence[0]["kind"] if evidence else None),
+                       "task_description": None, "elapsed_seconds": primary_session.get("elapsed_seconds"),
+                       "work": visible_work, "project": project_name, "issue": issue_number,
                        "context_only": run_id in context, "outside_filter": run_id in context})
     return result
 

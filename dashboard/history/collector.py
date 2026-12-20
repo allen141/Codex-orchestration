@@ -149,6 +149,10 @@ def connect(database):
     db.execute("DROP VIEW IF EXISTS session_status")
     db.execute("DROP VIEW IF EXISTS task_elapsed")
     db.executescript(Path(__file__).with_name("schema.sql").read_text())
+    for table, column, definition in (("events", "branch", "TEXT"), ("github", "branch", "TEXT")):
+        columns = [row[1] for row in db.execute("PRAGMA table_info(" + table + ")")]
+        if column not in columns:
+            db.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition)
     return db
 
 

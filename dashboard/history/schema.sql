@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS sources (
 CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, at TEXT, origin TEXT NOT NULL,
     event_id TEXT, project TEXT, issue INTEGER, revision INTEGER, pr INTEGER,
-    sha TEXT, session TEXT, observer_session TEXT, run_id TEXT, attempt INTEGER,
+    sha TEXT, branch TEXT, session TEXT, observer_session TEXT, run_id TEXT, attempt INTEGER,
     role TEXT, model TEXT, effort TEXT, previous TEXT, state TEXT,
     launcher_type TEXT, launcher_id TEXT, parent_run_id TEXT,
     launched_at TEXT, retry_of TEXT, parent_session TEXT,
@@ -147,6 +147,6 @@ FROM capacity WHERE sampled_at IS NOT NULL GROUP BY day,window,minutes;
 -- Authoritative metadata is independent of local orchestration observations.
 CREATE TABLE IF NOT EXISTS github (
     project TEXT, kind TEXT, number INTEGER, state TEXT, updated_at TEXT,
-    milestone INTEGER, parent INTEGER, sha TEXT, conclusion TEXT, draft INTEGER,
+    milestone INTEGER, parent INTEGER, sha TEXT, conclusion TEXT, draft INTEGER, branch TEXT,
     PRIMARY KEY(project,kind,number)
 );
