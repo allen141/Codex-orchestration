@@ -28,15 +28,19 @@
         "github_approval": "Not required by current GitHub ruleset; independent Codex review of the current commit required by orchestrator",
         "invalidate_on_new_commit": true
       },
-      "pilot_issue": "https://github.com/allen141/meal_tracker/issues/6"
+      "pilot_issue": "https://github.com/allen141/meal_tracker/issues/6",
+      "codex_app_project_id": "f2d81bb4-b152-4e7f-9207-7d51db07daf9",
+      "codex_app_host_id": "remote-ssh-discovered:TylersCastle"
     },
     {
       "id": "codex_orchestration",
+      "codex_app_project_id": "284598e6-7e8b-4cdd-9053-a27407373a9b",
+      "codex_app_host_id": "remote-ssh-discovered:TylersCastle",
       "repository": "allen141/Codex-orchestration",
       "path": "/mnt/user/codex-storage/projects/codex-orchestrator",
       "default_branch": "main",
       "priority": 1,
-      "max_workers": 1,
+      "max_workers": 2,
       "ready_label": "ready",
       "required_checks": [
         "dashboard-tests"
@@ -106,7 +110,7 @@
     }
   ],
   "defaults": {
-    "max_workers": 1,
+    "max_workers": 2,
     "max_attempts": 3,
     "reserve_percent": 30,
     "paid_fallback": false,
@@ -114,14 +118,26 @@
     "active_ci_poll_seconds": 60,
     "fresh_session_per_issue": true
   },
+  "review_repairs": {
+    "target_routine_passes": 1,
+    "reuse_independent_reviewer": true,
+    "fix_passes": [
+      ["high", "medium", "low"],
+      ["high", "medium"],
+      ["high"]
+    ],
+    "pause_and_escalate_after_last_pass": ["high"],
+    "open_issue_per_unfixed_finding": true
+  },
   "execution": {
-    "mode": "docker",
+    "mode": "codex_app",
     "worker_launcher": "/mnt/cache/appdata/codex/codex-worker",
     "repository_root": "/mnt/user/codex-storage/projects",
     "worktree_root": "/mnt/cache/codex-workspaces",
     "artifact_root": "/mnt/user/codex-storage/artifacts",
     "worker_home": "/mnt/cache/appdata/codex/worker-home",
-    "state_root": "/mnt/user/codex-storage/state"
+    "state_root": "/mnt/user/codex-storage/state",
+    "archive_after_verified_merge": true
   },
   "models": {
     "coordinator": {
@@ -132,24 +148,40 @@
       "model": "gpt-6.3-astra",
       "reasoning_effort": "high"
     },
-    "simple_implementation": {
-      "model": "gpt-6.2-sol",
+    "mechanical_implementation": {
+      "model": "gpt-6-luna",
       "reasoning_effort": "medium"
     },
+    "simple_implementation": {
+      "model": "gpt-6-luna",
+      "reasoning_effort": "high"
+    },
+    "bounded_implementation": {
+      "model": "gpt-6-luna",
+      "reasoning_effort": "xhigh"
+    },
+    "visual_implementation": {
+      "model": "gpt-6.1-terra",
+      "reasoning_effort": "high"
+    },
+    "detailed_visual_implementation": {
+      "model": "gpt-6.1-terra",
+      "reasoning_effort": "xhigh"
+    },
     "complex_implementation": {
-      "model": "gpt-6.3-astra",
+      "model": "gpt-6.2-sol",
       "reasoning_effort": "high"
     },
     "independent_review": {
-      "model": "gpt-6.3-astra",
+      "model": "gpt-6-luna",
       "reasoning_effort": "high"
     },
     "difficult_debugging": {
-      "model": "gpt-6.3-astra",
+      "model": "gpt-6.2-sol",
       "reasoning_effort": "xhigh"
     },
     "status_reporting": {
-      "model": "gpt-6.2-sol",
+      "model": "gpt-6-luna",
       "reasoning_effort": "low"
     }
   },
