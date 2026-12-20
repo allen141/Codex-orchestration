@@ -122,33 +122,13 @@ def collect_github():
     db = None
     try:
         from history.collector import connect
-        from history.github import synchronize
-        from urllib.request import Request, urlopen
-        import json
-        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-        if GITHUB_TOKEN: headers["Authorization"] = "Bearer " + GITHUB_TOKEN
-        if not Path(DB).is_file():
-            initializer = connect(DB); initializer.close()
-        db = sqlite3.connect(DB, timeout=20)
-        with db:
-            for repo in GITHUB_REPOS:
-                data = {"project": repo}
-                for key, endpoint in (("issues", "issues?state=all&per_page=100"), ("milestones", "milestones?state=all&per_page=100"), ("prs", "pulls?state=all&per_page=100")):
-                    items=[]; url="https://api.github.com/repos/"+repo+"/"+endpoint
-                    while url:
-                        with urlopen(Request(url,headers=headers),timeout=20) as response:
-                            page=json.load(response); link=response.headers.get("Link","")
-                        items.extend(page); url=next((x.split(";",1)[0].strip()[1:-1] for x in link.split(",") if 'rel="next"' in x),None)
-                    if key=="issues": items=[x for x in items if "pull_request" not in x]
-                    data[key]=items
-                runs=[];url="https://api.github.com/repos/"+repo+"/actions/runs?per_page=100"
-                while url:
-                    with urlopen(Request(url,headers=headers),timeout=20) as response:
-                        page=json.load(response);link=response.headers.get("Link","")
-                    runs.extend(page.get("workflow_runs",[]));url=next((x.split(";",1)[0].strip()[1:-1] for x in link.split(",") if 'rel="next"' in x),None)
-                data["ci"]=[{"id":x["id"],"status":x["status"],"conclusion":x.get("conclusion"),"head_sha":x.get("head_sha"),"updated_at":x.get("updated_at")} for x in runs]
-                synchronize(db,data)
-        _job_finish("github",success_key="github_success")
+        from history.github_collection import sync_repositories
+        db = connect(DB)
+        failure = sync_repositories(db, GITHUB_REPOS, GITHUB_TOKEN, now)
+        if failure:
+            _job_finish("github", "GitHub collection failed: " + failure)
+        else:
+            _job_finish("github", success_key="github_success")
     except Exception as exc:
         _job_finish("github","GitHub collection failed: "+type(exc).__name__)
     finally:
@@ -271,6 +251,18 @@ def agents(project: Optional[str] = None, feature: Optional[str] = None, issue: 
         if r["run_id"] not in chosen and r["run_id"] not in context: continue
         result.append({**r, "work": mapped.get(r["run_id"],[]) if r["run_id"] in chosen else [], "context_only": r["run_id"] in context, "outside_filter": r["run_id"] in context})
     return result
+
+@app.get("/api/projects")
+def projects():
+    from history.projects import project_overview
+    return project_overview(DB, GITHUB_REPOS, refresh_status())
+
+
+@app.get("/api/projects/issue")
+def project_issue(project: str, issue: int):
+    from history.projects import issue_history
+    return issue_history(DB, project, issue)
+
 
 if Path(__file__).with_name("ui").is_dir():
     if (Path(__file__).with_name("ui") / "assets").is_dir():

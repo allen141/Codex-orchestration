@@ -155,3 +155,12 @@ CREATE TABLE IF NOT EXISTS github (
     milestone INTEGER, parent INTEGER, sha TEXT, conclusion TEXT, draft INTEGER,
     PRIMARY KEY(project,kind,number)
 );
+
+-- Last complete scheduled snapshot and last attempt, persisted across restarts.
+CREATE TABLE IF NOT EXISTS github_project_sync (
+    project TEXT PRIMARY KEY COLLATE NOCASE,
+    checked TEXT NOT NULL,
+    succeeded TEXT,
+    error TEXT,
+    metadata TEXT
+);
