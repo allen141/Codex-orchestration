@@ -268,3 +268,26 @@ from `dashboard/`; it checks repeat start, recovery after a projector failure,
 update hook invocation, clean stop and no post-stop polling. The host hook and
 Unraid plugin configuration are examples only and were not installed on a
 production host.
+
+## D06 Projects view
+
+The Projects view reads `GET /api/projects` and
+`GET /api/projects/issue?project=owner/repo&issue=6` from the local SQLite
+store. Automatic refresh and navigation perform local reads. The existing
+collection schedule publishes a sanitized snapshot for each repository after
+its full sync completes. The previous snapshot and last successful time
+survive failed syncs and service restarts. A failure can affect one
+repository while the others continue to update. Service health still
+requires a successful overall sync.
+
+Sub-issue pages are fetched for GitHub issues with a nonzero sub-issue
+summary, with targeted parent reads for hints and previously resolved
+relationships. Pagination and relationship requests are bounded. A sync
+that exceeds a bound leaves the previous snapshot visible with a failure
+indicator. The view shows issue and milestone numbers and omits free-form
+GitHub content.
+
+A delivery counts once per repository and issue when timestamped
+project-specific post-merge verification is observed. GitHub state, CI and
+coordinator handoff states are shown independently of delivery verification.
+Historical checkpoints use the current scope membership.

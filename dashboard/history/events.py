@@ -21,6 +21,7 @@ def event_kind(data):
                  "queued", "started", "completed", "failed", "verified", "capacity",
                  "dispatch", "review", "merge", "ci", "post_merge", "blocked", "queue",
                  "implementation", "test", "independent_review", "post_merge_verification",
+                 "post_merge_verified",
                  "blocker", "capacity"):
         return value
     return "observation"
