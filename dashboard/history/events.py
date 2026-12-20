@@ -3,6 +3,7 @@
 import hashlib
 import json
 
+from .attribution import UPSERT_RUN, record_attribution, update_run_session
 from .fields import first, flag, identifier, items, number, obj, percent, sha, tag, timestamp
 
 
@@ -89,8 +90,10 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
                "last_checked_at", "updated_at", "ended_at", "confirmed_at", "started_at",
                "requested_at", "launched_at", "created_at") or at
     run = first(data, identifier, "run_id", "agent_run_id")
-    # Coordinator logs can contain both the observer session and a child thread.
-    session = first(data, identifier, "worker_session_id", "thread_id", "session_id")
+    # Preserve the original activity fields and fingerprint across upgrades.
+    # Run membership uses separate attribution evidence below.
+    activity_session = first(data, identifier, "worker_session_id", "thread_id", "session_id")
+    child_fields_present = "worker_session_id" in data or "thread_id" in data
     launcher = tag(data.get("launcher_type") or data.get("actor_type"))
     observer = identifier(data.get("session_id"))
     defaults = obj(data.get("defaults"))
@@ -102,8 +105,8 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
         sha=first(data, sha, "commit", "head", "local_commit", "remote_commit",
                   "observed_head", "git_sha", "merge_commit"),
         session=(first(data, identifier, "worker_session_id", "thread_id")
-                 if run and ("worker_session_id" in data or "thread_id" in data) else session),
-        observer_session=observer if observer != session else None,
+                 if run and child_fields_present else activity_session),
+        observer_session=observer if observer != activity_session else None,
         run_id=run, attempt=number(data.get("attempt")),
         role=tag(data.get("role")), model=tag(data.get("model")),
         effort=first(data, tag, "reasoning_effort", "effort"),
@@ -130,28 +133,20 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
     added = db.execute(f"INSERT OR IGNORE INTO events(id,{columns}) VALUES(:id,{values})",
                        dict(row, id=key)).rowcount
     db.execute("INSERT OR IGNORE INTO evidence VALUES(?,?)", (key, source))
+    if run:
+        record_attribution(db, key, data, row["session"], child_fields_present)
     if not added:
+        if run:
+            update_run_session(db, key, run, row["session"])
         return row
     db.executemany("INSERT INTO work VALUES(?,?,?,?)", ((key, *x) for x in links))
     db.executemany("INSERT INTO capacity VALUES(?,?,?,?,?,?,?,?)", ((key, *x) for x in windows))
     db.executemany("INSERT OR IGNORE INTO holds VALUES(?,?,?,?,?,?,?)",
                    ((key, *x) for x in observations))
     if run:
-        db.execute("""
-            INSERT INTO agent_runs VALUES(:run_id,:launcher_type,:launcher_id,:parent_run_id,
-                                         :launched_at,:retry_of,:attempt)
-            ON CONFLICT(run_id) DO UPDATE SET
-                launcher_type=coalesce(launcher_type,excluded.launcher_type),
-                launcher_id=coalesce(launcher_id,excluded.launcher_id),
-                parent_run_id=coalesce(parent_run_id,excluded.parent_run_id),
-                launched_at=coalesce(launched_at,excluded.launched_at),
-                retry_of=coalesce(retry_of,excluded.retry_of),
-                attempt=coalesce(attempt,excluded.attempt)
-        """, row)
-        if session:
-            db.execute("INSERT OR IGNORE INTO run_sessions VALUES(?,?)", (run, session))
-            refresh_usage(db, session)
-    if session:
+        db.execute(UPSERT_RUN, row)
+        update_run_session(db, key, run, row["session"])
+    if row["session"]:
         db.execute("""
             INSERT INTO sessions VALUES(:session,:channel,:parent_session,:created,:at)
             ON CONFLICT(session) DO UPDATE SET
@@ -163,7 +158,7 @@ def record(db, source, origin, data, *, kind=None, at=None, context=None):
         """, dict(row, created=timestamp(data.get("created_at")) or
                   (at if kind == "session_meta" else None)))
         if kind == "token_count":
-            refresh_usage(db, session)
+            refresh_usage(db, row["session"])
     return row
 
 

@@ -57,6 +57,12 @@ the same arguments. Run `python -m unittest tests.test_import` for the fixture s
   with IDs or objects containing a project and number or ID. `run_work`
   resolves session-only links when unambiguous. Ambiguous associations
   remain on the original events in `work`.
+* For a run observed by a coordinator, send `coordinator_session_id` for
+  the observer and `worker_session_id` or `thread_id` for the child when
+  known. The collector retains the original event identity and checkpoints.
+  It repairs derived run membership and usage attribution on database open.
+  The service also rebuilds those links from the combined event evidence on
+  each import, including when the projector still runs the previous release.
 * `hold_intervals` orders explicit hold start/end events and boolean
   dispatch/merge observations by evidence time. The first observed active
   state may be later than the real start. Open intervals have no end.
