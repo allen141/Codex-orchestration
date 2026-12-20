@@ -8,6 +8,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+from .attribution import reconcile_run_sessions
 from .events import orchestration, rollout
 from .fields import timestamp
 from .github import synchronize
@@ -184,10 +185,18 @@ def discover(state, artifacts, homes, docker_homes, github):
 def connect(database):
     db = sqlite3.connect(database)
     db.row_factory = sqlite3.Row
-    # Refresh derived views when upgrading an existing D01/D02 database.
-    db.execute("DROP VIEW IF EXISTS session_status")
-    db.execute("DROP VIEW IF EXISTS task_elapsed")
-    db.executescript(Path(__file__).with_name("schema.sql").read_text())
+    try:
+        db.execute("PRAGMA foreign_keys=ON")
+        with db:
+            # Refresh derived views and links in the same upgrade transaction.
+            db.executescript("BEGIN; DROP VIEW IF EXISTS session_status; "
+                             "DROP VIEW IF EXISTS task_elapsed; DROP VIEW IF EXISTS run_work; "
+                             "DROP VIEW IF EXISTS event_run_sessions; "
+                             + Path(__file__).with_name("schema.sql").read_text())
+            reconcile_run_sessions(db)
+    except Exception:
+        db.close()
+        raise
     return db
 
 
@@ -232,4 +241,5 @@ def reconcile(db, state, artifacts, homes=(), docker_homes=(), github=()):
                           ON CONFLICT(source) DO UPDATE SET checked=excluded.checked,
                           succeeded=coalesce(excluded.succeeded,succeeded),error=excluded.error""",
                        (fingerprint(os.fsencode(root)), checked, None if error else checked, error))
+        reconcile_run_sessions(db)
     return db.execute("SELECT count(*) FROM sources WHERE error IS NOT NULL OR rejected>0").fetchone()[0]
