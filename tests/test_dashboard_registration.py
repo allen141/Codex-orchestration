@@ -27,9 +27,16 @@ class DashboardRegistration(unittest.TestCase):
         self.assertTrue(project["review_required"])
         self.assertEqual(project["review_policy"]["reviewer"], "independent Codex worker")
         self.assertTrue(project["review_policy"]["invalidate_on_new_commit"])
-        self.assertTrue(project["post_merge_checks"])
+        self.assertTrue(
+            any(
+                "dashboard-tests" in check and "merged main" in check
+                for check in project["post_merge_checks"]
+            ),
+            "Require dashboard-tests on the merged main commit",
+        )
 
     def test_subscription_limits(self):
+        self.assertEqual(REGISTRY["execution"]["mode"], "docker")
         defaults = REGISTRY["defaults"]
         self.assertEqual(self.project["max_workers"], 1)
         self.assertEqual(defaults["max_workers"], 1)
