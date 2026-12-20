@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from history.events import rollout
-from history.collector import connect, reconcile
+from history.collector import collect_file, connect, reconcile
 
 
 def append(path, *records):
@@ -182,11 +182,88 @@ class ImportTests(unittest.TestCase):
             self.collect()
             self.assertEqual(read.call_count, 2)
         self.rollout.rename(archive / "moved.jsonl")
-        self.collect(errors=1)
+        self.collect(errors=0)
         self.assertEqual(self.count("sessions"), 5)
         self.assertEqual(self.count("events WHERE origin='rollout'"), 5)
         self.assertEqual(self.rows("SELECT session FROM events WHERE kind='task_complete'"), [("cli",)])
-        self.assertEqual(self.count("sources WHERE succeeded IS NOT NULL AND error='missing'"), 1)
+        self.assertEqual(self.count("sources WHERE succeeded IS NOT NULL AND error='missing'"), 0)
+        self.restart()
+        self.collect(errors=0)
+        self.collect(errors=0)
+        self.assertEqual(self.count("events WHERE origin='rollout'"), 5)
+
+    def test_archive_relocation_transfers_checkpoint_and_appends_once(self):
+        archive = self.home / "archived_sessions"
+        archive.mkdir()
+        append(self.rollout, meta("before"))
+        self.collect()
+        original_offset = self.db.execute("SELECT offset FROM sources WHERE kind='rollout'").fetchone()[0]
+        moved = archive / "moved.jsonl"
+        self.rollout.rename(moved)
+        append(moved, meta("after"))
+        with patch("history.collector.rollout", wraps=rollout) as read:
+            self.collect()
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual(self.db.execute("SELECT offset FROM sources WHERE source=?",
+                                         (self.db.execute("SELECT source FROM sources WHERE error IS NULL AND kind='rollout' ORDER BY checked DESC LIMIT 1").fetchone()[0],)).fetchone()[0], moved.stat().st_size)
+        self.assertGreater(original_offset, 0)
+        self.assertEqual(self.rows("SELECT session FROM sessions ORDER BY session"), [("after",), ("before",)])
+        self.assertEqual(self.count("sources WHERE error='missing'"), 0)
+
+    def test_same_inode_rewrite_keeps_missing_source_degraded(self):
+        archive = self.home / "archived_sessions"
+        archive.mkdir()
+        append(self.rollout, meta("original"))
+        self.collect()
+        moved = archive / "rewritten.jsonl"
+        self.rollout.rename(moved)
+        moved.write_text(json.dumps(meta("replacement")) + "\n")
+        self.collect(errors=1)
+        self.assertEqual(self.count("sources WHERE error='missing'"), 1)
+        self.assertEqual(self.rows("SELECT session FROM sessions ORDER BY session"),
+                         [("original",), ("replacement",)])
+
+    def test_verified_alias_degrades_when_successor_disappears_or_changes(self):
+        archive = self.home / "archived_sessions"
+        archive.mkdir()
+        append(self.rollout, meta("kept"))
+        self.collect()
+        moved = archive / "moved.jsonl"
+        self.rollout.rename(moved)
+        self.collect()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM source_relocations").fetchone()[0], 1)
+        self.restart()
+        moved.rename(archive / "gone.jsonl")
+        (archive / "gone.jsonl").unlink()
+        self.collect(errors=2)
+        self.assertEqual(self.count("sources WHERE error='missing'"), 2)
+
+    def test_upgrade_recovers_precollected_archive_without_replay(self):
+        archive = self.home / "archived_sessions"
+        archive.mkdir()
+        append(self.rollout, meta("legacy"))
+        self.collect()
+        old_source, old_offset = self.db.execute(
+            "SELECT source,offset FROM sources WHERE kind='rollout'").fetchone()
+        moved = archive / "already-collected.jsonl"
+        self.rollout.rename(moved)
+        collect_file(self.db, moved, "rollout")  # models the legacy scan ordering
+        new_source = self.db.execute(
+            "SELECT source FROM sources WHERE kind='rollout' AND source<>?", (old_source,)).fetchone()[0]
+        new_offset = self.db.execute("SELECT offset FROM sources WHERE source=?", (new_source,)).fetchone()[0]
+        self.assertEqual(new_offset, old_offset)
+        self.db.execute("UPDATE sources SET error='missing' WHERE source=?", (old_source,))
+        self.db.commit()
+        with patch("history.collector.rollout", wraps=rollout) as read:
+            self.collect()
+            self.assertEqual(read.call_count, 0)
+        self.assertEqual(self.db.execute("SELECT offset FROM sources WHERE source=?", (new_source,)).fetchone()[0], old_offset)
+        self.assertEqual(self.count("source_relocations"), 1)
+        self.restart()
+        self.collect()
+        self.collect()
+        self.assertEqual(self.count("events WHERE origin='rollout'"), 1)
+        self.assertEqual(self.count("sources WHERE error IS NOT NULL"), 0)
 
     def test_index_only_session_and_old_schema(self):
         path = self.home / "state_4.sqlite"

@@ -5,6 +5,11 @@ CREATE TABLE IF NOT EXISTS sources (
     identity TEXT, size INTEGER, modified INTEGER, offset INTEGER,
     anchor TEXT, session TEXT
 );
+CREATE TABLE IF NOT EXISTS source_relocations (
+    predecessor TEXT PRIMARY KEY REFERENCES sources(source),
+    successor TEXT NOT NULL REFERENCES sources(source),
+    identity TEXT NOT NULL, consumed INTEGER NOT NULL, anchor TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, at TEXT, origin TEXT NOT NULL,
     event_id TEXT, project TEXT, issue INTEGER, revision INTEGER, pr INTEGER,
