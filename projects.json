@@ -114,8 +114,15 @@
     "max_attempts": 3,
     "reserve_percent": 30,
     "paid_fallback": false,
-    "idle_poll_seconds": 300,
-    "active_ci_poll_seconds": 60,
+    "coordination": {
+      "mode": "worker_notification",
+      "end_turn_after_dispatch": true,
+      "polling": false,
+      "blocking_waits": false,
+      "scheduled_wakeups": false,
+      "events": ["candidate", "blocked", "review_result", "verification_result"],
+      "delivery": ["thread/resume", "turn/start"]
+    },
     "fresh_session_per_issue": true
   },
   "review_repairs": {

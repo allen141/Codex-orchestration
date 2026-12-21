@@ -15,15 +15,15 @@ The starter does not automatically start a worker or merge code until a project 
 
 ## Codex App worker execution
 
-New implementation and independent review workers launch as Codex App threads in their registered project, each in an App-managed isolated worktree. Register the App project ID and host ID in `projects.json` and validate the mapping before dispatch. The coordinator records the thread, worktree, issue, PR and verification evidence in durable state. Monitor and resume workers through the App. Once the merge and project-specific post-merge checks pass, automatically archive the delivery's worker threads, keeping their history and IDs available. Blocked and active threads stay visible.
+New implementation and independent review workers launch as Codex App threads in their registered project, each in an App-managed isolated worktree. Register the App project ID and host ID in `projects.json` and validate the mapping before dispatch. The coordinator records the thread, worktree, issue, PR and verification evidence in durable state. Use [worker notifications](.agents/skills/dispatch-work/SKILL.md#worker-notification-protocol) to resume the existing coordinator through the App. Once the merge and project-specific post-merge checks pass, automatically archive the delivery's worker threads, keeping their history and IDs available. Blocked and active threads stay visible.
 
 Keep registered repository checkouts under `/mnt/user/codex-storage/projects`, durable worker artifacts in `/mnt/user/codex-storage/artifacts` and orchestration state in `/mnt/user/codex-storage/state`. Existing Docker workers continue with their original session and worktree ownership; the legacy launcher configuration remains for their recovery. The coordinator remains responsible for ready-issue eligibility, claims, scheduling, verification, and merge ownership.
 
 ## Coordinator defaults
 
-The role-specific models, reasoning effort, polling intervals, worker limits and subscription reserve live in `projects.json`. Launch the coordinator on GPT-6.3-Astra with Persistent reasoning, standard subscription service, workspace-write permissions and automatic approval review. Use the existing app-server daemon so the thread and goal survive client disconnection. Begin by reconciling the durable issue records and GitHub state.
+The role-specific models, reasoning effort, notification rules, worker limits and subscription reserve live in `projects.json`. Launch the coordinator on GPT-6.3-Astra with Persistent reasoning, standard subscription service, workspace-write permissions and automatic approval review. Use the existing App server. End the coordinator turn after handoff without an active continuation goal. Begin by reconciling the durable issue records and GitHub state.
 
-Start with one worker. The global and dashboard ceilings are two active workers, including reviewers. Use a second slot only for independent work with confirmed ownership and enough capacity to preserve 30% of both subscription windows. Respect lower project caps. Pause dispatch when headroom is unknown. Pass the configured model and effort explicitly. Reuse a worker session for repairs within the same issue; use independent sessions for review. Poll idle queues every five minutes and active CI every minute. Never enable paid fallback.
+Start with one worker. The global and dashboard ceilings are two active workers, including reviewers. Use a second slot only for independent work with confirmed ownership and enough capacity to preserve 30% of both subscription windows. Respect lower project caps. Pause dispatch when headroom is unknown. Pass the configured model and effort explicitly. Reuse a worker session for repairs within the same issue; use independent sessions for review. No polling or waiting. Workers explicitly wake the coordinator on results and blockers. If a worker crashes before sending, a developer message can trigger recovery. Pending CI alone does not wake a session. Never enable paid fallback.
 
 ## Implementation model selection
 
@@ -43,7 +43,7 @@ Prefer increasing effort on a suitable model first. Choose Sol directly when the
 
 ## Candidate handoff
 
-The developer worker owns environment setup, implementation, testing, self-review and corrections. Hand off one candidate with the exact commit, acceptance checklist, test results and relevant browser evidence. The coordinator monitors milestones and blockers. Run CI alongside independent review and reuse the independent reviewer for the issue when available. Each changed commit needs a fresh verdict and current checks.
+The developer worker owns environment setup, implementation, testing, self-review and corrections. Hand off one candidate with the exact commit, acceptance checklist, test results and relevant browser evidence. The coordinator handles notified milestones and blockers. Run CI alongside independent review and reuse the independent reviewer for the issue when available. Each changed commit needs a fresh verdict and current checks.
 
 Target one initial implementation and review with at most one routine repair round. Track first-review approvals, additional rounds and time to verified merge over the last five deliveries. Use the following schedule for outstanding findings.
 

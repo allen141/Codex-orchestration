@@ -12,12 +12,12 @@ One coordinator allocates capacity across projects. Each project owns its reposi
 |---|---|---|
 | R1 | Conversational intake | From a broad goal, the agent clarifies scope, explores edge cases, and proposes independently testable tasks. The developer can revise the proposal in chat. |
 | R2 | Explicit handoff | The agent publishes a versioned issue with acceptance criteria, exclusions, dependencies, priority and verification steps. A draft never dispatches. One deliberate release authorizes routine work through merge. |
-| R3 | Persistent dispatch | A service discovers ready work, checks dependencies, claims each task once and starts isolated workers. Duplicate events and restarts never create competing owners or duplicate PRs. |
+| R3 | Event-driven dispatch | On a developer request or worker notification, reconcile ready work, check dependencies, claim each task once and start isolated workers. End the turn after handoff without polling or waiting. Duplicate events and restarts never create competing owners or duplicate PRs. |
 | R4 | Shared capacity | A single scheduler applies project priorities, configurable shares, concurrency caps and a reserve for interactive work. It records allocation decisions and pauses new dispatch near usage limits. |
 | R5 | Independent gates | Each project defines required reviews and CI jobs. Reviewers are separate from the author. Missing, stale or failing evidence prevents merge. A new commit invalidates affected checks. |
 | R6 | Automated repair | Findings return to a worker with failure evidence. Repairs trigger fresh checks. Repeated failures escalate after a configured retry or spending limit. |
 | R7 | Project merge owner | One merge agent per project coordinates integration against current main, obeys branch protections, and merges eligible changes without routine developer action. |
-| R8 | Post-merge recovery | Monitor the resulting main commit and configured health signals. On regression, hold affected merges, create a linked incident and dispatch repair. Reopen the queue only after recovery is verified. |
+| R8 | Post-merge recovery | Check the resulting main commit and configured health signals on authorized events. On regression, hold affected merges, create a linked incident and dispatch repair. Reopen the queue only after recovery is verified. |
 | R9 | Developer escalation | Send a concise decision request with impact, evidence, options and recommendation. A response resumes the affected work. Unrelated tasks keep running. |
 | R10 | Phone access | From a phone, inspect priorities, status, usage, reviews and blockers, respond to decisions and pause work. Prefer the ChatGPT app. Record any actions requiring another app. |
 | R11 | Traceability | From a feature, locate tasks, attempts, diffs, review verdicts, CI results, merge commit, recovery work and outstanding decisions after restart. |

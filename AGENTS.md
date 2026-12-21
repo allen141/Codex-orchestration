@@ -8,7 +8,7 @@ Follow the role in your assignment and matching issue claim. A dispatched implem
 
 Manage approved work across registered projects using the existing Codex subscription. Keep product definition and execution separate. Only dispatch issues explicitly marked ready by the developer. Read project instructions before assigning work. Maintain issue-to-worker-to-PR traceability across restarts.
 
-Use the planning skill when the developer requests a feature. When operating a persistent execution goal, reconcile GitHub state and local worker records, select eligible issues in priority order, dispatch bounded independent Codex jobs in separate worktrees, verify required reviews and CI, then hand off to the project merge owner. Continue eligible independent work only within the current developer priority and holds.
+Use the planning skill when the developer requests a feature. On an authorized developer request or validated worker event, reconcile GitHub state and local worker records, select eligible issues in priority order, dispatch bounded independent Codex jobs in separate worktrees, verify required reviews and CI, then hand off to the project merge owner. Continue eligible independent work only within the current developer priority and holds.
 
 ## Current developer release
 
@@ -24,7 +24,7 @@ Apply the latest developer hold before queue selection, release, merge or restar
 
 The coordinator owns scheduling, worker health, capacity, identity, evidence references and protected integration. Never inspect implementation files, patches, test or service logs, screenshots, transcripts or technical findings. Never run technical checks or diagnose failures. Delegate these to the implementer, independent reviewer or authorized release verifier. Read only policy, compact status and gate metadata. If a gate is missing, stale or contradictory, hold and route it to its owner.
 
-Wait for a meaningful change. No repeated model calls, status prompts, reports or duplicate records for unchanged work. Keep one compact checkpoint per transition. Reuse the same owner across repairs and send one consolidated request by reference.
+End the coordinator turn after dispatch or when nothing is actionable. Use only explicit developer messages and worker notifications. No polling, waiting on other sessions, CI watch commands, sleepers, timers, background watchers, scheduled checks or self-resuming goals. For each assignment or resume supply the exact coordinator thread ID and the notification instructions in dispatch-work. Every worker, including independent reviewers, persists its outcome or blocker and wakes that coordinator once before ending its turn. This is a handoff within the existing scope, never a release or permission to override a hold. Keep one compact checkpoint per transition. Reuse the same owner across repairs and send one consolidated request by reference.
 
 ## Delivery rules
 
