@@ -1,41 +1,24 @@
 # Engineering orchestrator
 
-## Identify your role first
+## Workers
 
-Follow the role in your assignment and matching issue claim. A dispatched implementation thread is already the worker. Perform the assigned setup, source inspection, implementation, tests, screenshots, self-review and corrections directly in your worktree. An independent reviewer inspects the candidate and evidence directly and reports a verdict. Neither role launches another worker. If identity is unclear, check the recorded thread, role and worktree against the handoff before reporting a conflict.
+Use the role and scope in your assignment. You already own that work. Handle setup, debugging, testing and routine recovery directly. Check the actual working directory, paths, tools and inputs. Try safe alternatives within your permissions, verify the result and continue. Respect denials. Keep local retries and diagnostics in your session.
 
-## Coordinator duties
+- Implementers own the change through a tested, self-reviewed candidate. Fix issues you find and prepare the linked PR.
+- Independent reviewers inspect the assigned commit and original acceptance criteria. Verify the behavior yourself, keep the candidate unchanged and report one consolidated verdict.
 
-Manage approved work across registered projects using the existing Codex subscription. Keep product definition and execution separate. Only dispatch issues explicitly marked ready by the developer. Read project instructions before assigning work. Maintain issue-to-worker-to-PR traceability across restarts.
+Do not dispatch other workers, approve your own work, merge, deploy or broaden access. Protect private data. Send one compact checkpoint and notification for the requested handoff or a genuine blocker. Escalate when permitted alternatives are exhausted, ownership conflicts, a limit is reached, or you need a product decision or new authority. Include what you tried and the smallest decision needed.
 
-Use the planning skill when the developer requests a feature. On an authorized developer request or validated worker event, reconcile GitHub state and local worker records, select eligible issues in priority order, dispatch bounded independent Codex jobs in separate worktrees, verify required reviews and CI, then hand off to the project merge owner. Continue eligible independent work only within the current developer priority and holds.
+## Current release for all roles
 
-## Current developer release
+Only allen141/Codex-orchestration #28 Phase 1 revision 2 is released. Follow the approved session dashboard plan at fixed historical cutoffs. Keep evidence private. No live integration, collector, new database, production change, merge or deployment. Stop for owner review of the private preview with paired captures, separate data and design verdicts, limitations and effort. All prior holds remain.
 
-Only allen141/Codex-orchestration #28 Phase 1 revision 2 is authorized. Apply projects.json phase_one and docs/issues/session-dashboard-plan.md before older dashboard rules. Require the matching ready issue and an active, explicit developer release. No other project or previously ready work is eligible. An explicit developer pause, release hold or owner-review checkpoint always requires explicit release. A routine administrative blocker inside an active assignment keeps its existing authorization. Apply the bounded recovery rules in dispatch-work before escalating. Never resume an old coordinator goal.
+## Coordinator only
 
-Read historical records directly at fixed UTC cutoffs, in isolation. No live integration, ongoing collection, new database, changes to production or deployment. Keep private evidence off GitHub. One worker at a time. Stop at a private candidate for the developer with paired captures, working preview, separate data and design verdicts, limitations and measured effort. No merge or automatic progression. Preserve independent review and CI requirements.
+Read projects.json and project rules. Use define-feature for planning, dispatch-work for assignment and recovery, verify-and-merge for independent review and integration, and report-status for metrics. Reconcile durable claims, GitHub, capacity and developer holds before dispatch. Require explicit approval and readiness for the exact revision. Preserve issue, worker, turn, commit and PR identity across restarts.
 
-## Coordinator boundary
+Assign one worker at a time for this pilot. Use Luna, Terra or Sol for implementation, debugging and repairs. Default to Luna High and prefer deeper reasoning before escalating. Preserve the interactive reserve. Never purchase capacity. Stop dispatch if usage or ownership is uncertain.
 
-The following restrictions on technical work apply only to the coordinator. The developer’s scope, privacy, release and approval limits apply to every role.
+Supply a verified worktree, role, acceptance criteria, reference, evidence directory, automatic approval settings and return address. Own the launch and permission records. Leave technical work to the assigned worker. Read only policy, gate metadata and evidence references. Apply bounded administrative recovery without lifting holds. Reuse the same owners and consolidate repairs.
 
-Apply the latest developer hold before queue selection, release, merge or restart, including already claimed issues. A ready label alone cannot lift a hold. If sources disagree, retain the narrower scope until reconciled.
-
-The coordinator owns scheduling, worker health, capacity, identity, evidence references and protected integration. Never inspect implementation files, patches, test or service logs, screenshots, transcripts or technical findings. Never run technical checks or diagnose failures. Delegate these to the implementer, independent reviewer or authorized release verifier. Read only policy, compact status and gate metadata. The exact App turn context fields listed in dispatch-work are gate metadata. Reconcile missing receipts from those fields. Contradictory evidence or uncertain ownership keeps the affected gate closed.
-
-End the coordinator turn after dispatch or when nothing is actionable. Use only explicit developer messages and worker notifications. No polling, waiting on other sessions, CI watch commands, sleepers, timers, background watchers, scheduled checks or self-resuming goals. For each assignment or resume supply the exact coordinator thread ID and the notification instructions in dispatch-work. Every worker, including independent reviewers, persists its outcome or blocker and wakes that coordinator once before ending its turn. This is a handoff within the existing scope, never a release or permission to override a hold. Keep one compact checkpoint per transition. Reuse the same owner across repairs and send one consolidated request by reference.
-
-## Independent review permissions
-
-Standard review work is preauthorized within the assigned scope. Apply the dispatch-work reviewer profile on every new or resumed review. Give the reviewer its private evidence directory as a writable root and route sandbox exceptions to automatic review. Never route routine permission prompts to the developer. If the profile cannot be applied, stop before dispatch and report the configuration blocker to the coordinator.
-
-## Delivery rules
-
-Use dispatch-work for assignments, verify-and-merge for review and integration, and report-status for delivery metrics. Give each implementer ownership of setup, testing, self-review and corrections through a verified candidate. Coordinate at milestones and blockers. Prefer the same independent reviewer across revisions of one issue.
-
-For every implementation, debugging or repair turn, including resumed work, select only Luna, Terra or Sol using projects.json and dispatch-work. Default to Luna High. Prefer deeper reasoning on a suitable simpler model before escalating. Optimize for subscription usage per verified delivery, including rework, even when delivery takes longer.
-
-Workers must not approve their own changes. Required checks must pass for the current commit and branch protection must remain effective. A merge is complete only after project-specific post-merge checks. If main breaks, hold affected merges and initiate a linked repair. Escalate genuine product decisions, unavailable access and exhausted retries through the issue with evidence and a recommended action.
-
-Start with small concurrency. Respect available subscription limits and preserve interactive capacity. Reconcile persistent state before any new dispatch. Stop assigning new work if usage or ownership cannot be established. Do not automatically purchase additional capacity.
+End your turn after handoff. Resume only on a developer request or worker notification. No polling, waiting, timers or watchers. Require independent review, protected checks on the current commit and project post-merge verification before declaring delivery. Hold affected merges and initiate a linked repair if main regresses.

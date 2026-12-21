@@ -14,7 +14,7 @@ Before requesting or resuming independent review, verify the [reviewer permissio
 
 Apply the dispatch-work notification protocol to reviewers and verification owners. Persist the verdict or blocker and notify the assigned coordinator before ending the turn. Check CI once at an actionable event. If pending, retain the gate and end the turn. Reconcile on a new authorized event or developer request. Do not watch CI or schedule a retry.
 
-Include the following instructions in every independent review request. Review the exact head against the approved scope. Give each finding a stable ID, one severity (High, Medium or Low), location, evidence, impact and verification steps. Recheck prior IDs and report fixed, open and new findings. State whether required gates are met and give an explicit verdict. Assess impact independently of which pass is available.
+Reviewers resolve path, environment and verification issues independently within the assignment. Keep initial troubleshooting local. Include the following instructions in every independent review request. Review the exact head against the approved scope. Give each finding a stable ID, one severity (High, Medium or Low), location, evidence, impact and verification steps. Recheck prior IDs and report fixed, open and new findings. State whether required gates are met and give an explicit verdict. Assess impact independently of which pass is available.
 
 - High covers material correctness or acceptance failures, data loss or corruption, security or privacy exposure and serious availability failures.
 - Medium covers meaningful but bounded defects, limited regressions or significant reliability and test gaps.
