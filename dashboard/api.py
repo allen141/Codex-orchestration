@@ -243,7 +243,7 @@ def _historical_assignment(thread_id, cutoff):
                 if isinstance(candidate, str):
                     try: observed = datetime.fromisoformat(candidate.replace("Z", "+00:00")); break
                     except ValueError: pass
-            if observed and observed <= cutoff:
+            if observed and observed.tzinfo is not None and observed <= cutoff:
                 role = value.get("role")
                 issue = value.get("issue")
                 linked = value.get("thread_id") == thread_id or value.get("worker_session_id") == thread_id
@@ -435,9 +435,18 @@ def historical_overview(step: int = 0, at: Optional[str] = None):
                 safe_item=history.execute("SELECT max(created_at_ms) FROM thread_items WHERE thread_id=? AND created_at_ms<=? AND item_type IN ('userMessage','agentMessage','commandExecution','mcpToolCall')",(tid,cutoff_ms)).fetchone()[0]
                 elapsed=max(0,(cutoff_s-last[0]) if opened else ((last[1] or last[0])-last[0]))
                 role,issue=_historical_assignment(tid,cutoff)
-                role_label={"coordinator":"Coordinator","implementation":"Worker","independent_review":"Independent reviewer"}.get(role,"Interactive chat")
-                rows.append({"key":f"session-{i+1}","label":role_label,"issue":issue,"source":meta[3] or "Codex","status":"active at cutoff","last_event_utc":datetime.fromtimestamp(safe_item/1000,timezone.utc).isoformat().replace("+00:00","Z") if safe_item else None,"elapsed_seconds":elapsed,"turn_count":len(turns),"delegated":role=="implementation"})
-            return {"checkpoint":step if at is None else None,"cutoff_utc":cutoff_text,"sessions":rows,"open_count":len(rows),"delegated_count":sum(r["delegated"] for r in rows),"activity":_historical_activity(history,threads,cutoff_ms),"context":_historical_context(cutoff),"source":"Codex SQLite and time-bounded orchestration records"}
+                role_label = {
+                    "coordinator": "Coordinator",
+                    "implementation": "Worker",
+                    "independent_review": "Independent reviewer",
+                    "interactive": "Interactive chat",
+                }.get(role)
+                delegated = role == "implementation" if role_label is not None else None
+                rows.append({"key":f"session-{i+1}","label":role_label or "Role unavailable","issue":issue,"source":meta[3] or "Codex","status":"active at cutoff","last_event_utc":datetime.fromtimestamp(safe_item/1000,timezone.utc).isoformat().replace("+00:00","Z") if safe_item else None,"elapsed_seconds":elapsed,"turn_count":len(turns),"delegated":delegated})
+            # A total is known only if every active session is classified.
+            # An empty active set still has a measured worker count of zero.
+            delegated_count = None if any(r["delegated"] is None for r in rows) else sum(r["delegated"] for r in rows)
+            return {"checkpoint":step if at is None else None,"cutoff_utc":cutoff_text,"sessions":rows,"open_count":len(rows),"delegated_count":delegated_count,"activity":_historical_activity(history,threads,cutoff_ms),"context":_historical_context(cutoff),"source":"Codex SQLite and time-bounded orchestration records"}
         finally: history.close(); state.close()
     except sqlite3.Error as exc: raise HTTPException(status_code=503,detail="Historical source unavailable") from exc
 
