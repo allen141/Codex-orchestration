@@ -83,6 +83,8 @@ def receipt(root, reference, kind):
             return {}
         if kind == "release" and not re.fullmatch(r"release-[0-9]+-[0-9a-f]+\.json", relative[-1]):
             return {}
+        if kind == "verification" and not re.fullmatch(r"verified-[0-9]+-[0-9a-f]+\.json", relative[-1]):
+            return {}
         path = root.joinpath(*relative)
         if path.resolve() != root.resolve().joinpath(*relative):
             return {}
@@ -317,6 +319,23 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
             and checkpoint.get("status") == "verification_result"):
         add("Verification", "Passed", merge_head, merge_pr, verification_effective, verification_at,
             "Merged-main verification", worker=verification.get("thread_id"), turn=verification.get("turn_id"), merge=merge)
+
+    # Older protected deliveries have a separate structured verification
+    # receipt rather than the current worker/checkpoint pair. Require the
+    # exact merge, approved review and CI receipts identified by the claim.
+    legacy_verified = receipt(artifacts, claim.get("post_merge_evidence"), "verification")
+    legacy_time = timestamp(legacy_verified.get("verified_at"))
+    review_ref = claim.get("review_evidence")
+    if (matched_merge and legacy_verified.get("issue") == issue and legacy_verified.get("pr") == merge_pr
+            and legacy_verified.get("head") == merge_head and legacy_verified.get("commit") == merge
+            and legacy_verified.get("protected") is True
+            and isinstance(claim.get("merge_evidence"), str)
+            and legacy_verified.get("merge") == claim.get("merge_evidence")
+            and isinstance(review_ref, str) and legacy_verified.get("independent_review") == review_ref
+            and object_at(legacy_verified, "ci").get("head_sha") == merge
+            and ci_result(object_at(legacy_verified, "ci"), merge, "main", merge_pr, "push") == "Passed"):
+        add("Verification", "Passed", merge_head, merge_pr, legacy_time, legacy_time,
+            "Protected delivery verification receipt", merge=merge)
 
     hold = object_at(claim, "integration_hold")
     at, ended = timestamp(hold.get("at")), timestamp(hold.get("ended_at"))

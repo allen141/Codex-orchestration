@@ -135,6 +135,30 @@ class DirectHistoryTests(unittest.TestCase):
         path.write_text(json.dumps(record))
         self.assertEqual(self.snapshot()["rows"][0]["release"], "Held")
 
+    def test_legacy_verification_uses_exact_protected_receipt(self):
+        self.merge()
+        directory = self.root / "controlled-delivery-fixture"
+        directory.mkdir()
+        merge_path = directory / "merge-5-bbbbbbbbbbbb.json"
+        verify_path = directory / "verified-5-bbbbbbbbbbbb.json"
+        self.claim["merge_evidence"] = "/artifacts/" + str(merge_path.relative_to(self.root))
+        self.claim["post_merge_evidence"] = "/artifacts/" + str(verify_path.relative_to(self.root))
+        self.claim["review_evidence"] = "review receipt"
+        merge_path.write_text(json.dumps({"merge": MERGE, "protected": True, "at": LATER,
+                                          "merged_at": LATER, "pr": {"number": 8, "head": HEAD,
+                                          "target": "main", "source_repo": REPO, "merged": True}}))
+        self.claim.pop("verification")
+        self.claim.pop("last_checkpoint")
+        verification = {"issue": 5, "pr": 8, "commit": MERGE, "head": HEAD, "protected": True,
+                        "merge": self.claim["merge_evidence"], "independent_review": self.claim["review_evidence"],
+                        "ci": self.claim["post_merge_ci"], "verified_at": CUTOFF}
+        verify_path.write_text(json.dumps(verification))
+        self.assertEqual(self.snapshot()["rows"][0]["status"], "Verified merge")
+        self.assertEqual(self.snapshot(LATER)["rows"][0]["status"], "Merged")
+        verification["commit"] = RESTORED
+        verify_path.write_text(json.dumps(verification))
+        self.assertEqual(self.snapshot()["rows"][0]["status"], "Merged")
+
     def test_explicit_prior_revision_and_missing_source(self):
         self.claim["worker_history"] = [{
             "repository": REPO, "issue": 5, "revision": 1, "pr": 7, "commit": HEAD,
