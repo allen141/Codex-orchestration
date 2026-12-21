@@ -114,6 +114,14 @@
     "max_attempts": 3,
     "reserve_percent": 30,
     "paid_fallback": false,
+    "independent_review_permissions": {
+      "approvalPolicy": "on-request",
+      "approvalsReviewer": "auto_review",
+      "sandbox": "workspace-write",
+      "networkAccess": false,
+      "extra_writable_root": "assigned_private_review_directory",
+      "manual_fallback": false
+    },
     "coordination": {
       "mode": "worker_notification",
       "end_turn_after_dispatch": true,

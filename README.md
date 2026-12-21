@@ -19,6 +19,8 @@ New implementation and independent review workers launch as Codex App threads in
 
 Keep registered repository checkouts under `/mnt/user/codex-storage/projects`, durable worker artifacts in `/mnt/user/codex-storage/artifacts` and orchestration state in `/mnt/user/codex-storage/state`. Existing Docker workers continue with their original session and worktree ownership; the legacy launcher configuration remains for their recovery. The coordinator remains responsible for ready-issue eligibility, claims, scheduling, verification, and merge ownership.
 
+Routine independent review work is preauthorized. The coordinator must apply the [reviewer permission profile](.agents/skills/dispatch-work/SKILL.md#independent-reviewer-permissions) on creation and resume. The only additional writable location is the assigned private review folder. Sandbox exceptions use automatic review.
+
 ## Coordinator defaults
 
 The role-specific models, reasoning effort, notification rules, worker limits and subscription reserve live in `projects.json`. Launch the coordinator on GPT-6.3-Astra with Persistent reasoning, standard subscription service, workspace-write permissions and automatic approval review. Use the existing App server. End the coordinator turn after handoff without an active continuation goal. Begin by reconciling the durable issue records and GitHub state.

@@ -26,6 +26,10 @@ The coordinator owns scheduling, worker health, capacity, identity, evidence ref
 
 End the coordinator turn after dispatch or when nothing is actionable. Use only explicit developer messages and worker notifications. No polling, waiting on other sessions, CI watch commands, sleepers, timers, background watchers, scheduled checks or self-resuming goals. For each assignment or resume supply the exact coordinator thread ID and the notification instructions in dispatch-work. Every worker, including independent reviewers, persists its outcome or blocker and wakes that coordinator once before ending its turn. This is a handoff within the existing scope, never a release or permission to override a hold. Keep one compact checkpoint per transition. Reuse the same owner across repairs and send one consolidated request by reference.
 
+## Independent review permissions
+
+Standard review work is preauthorized within the assigned scope. Apply the dispatch-work reviewer profile on every new or resumed review. Give the reviewer its private evidence directory as a writable root and route sandbox exceptions to automatic review. Never route routine permission prompts to the developer. If the profile cannot be applied, stop before dispatch and report the configuration blocker to the coordinator.
+
 ## Delivery rules
 
 Use dispatch-work for assignments, verify-and-merge for review and integration, and report-status for delivery metrics. Give each implementer ownership of setup, testing, self-review and corrections through a verified candidate. Coordinate at milestones and blockers. Prefer the same independent reviewer across revisions of one issue.

@@ -10,6 +10,8 @@ Check the candidate owner, evidence reference, completeness flag and PR head bef
 
 When review_repairs.reuse_independent_reviewer is enabled, resume the issue's independent review thread in its isolated worktree after reconciling identity, ownership, capacity and availability. Record each turn and exact reviewed SHA separately. If reuse is unsafe or unavailable, record why and launch a fresh independent reviewer with prior evidence. For each changed head the reviewer must inspect the delta, revisit prior findings and revalidate the complete candidate against current main. The reviewer must issue a fresh verdict even for integration-only changes.
 
+Before requesting or resuming independent review, verify the [reviewer permissions](../dispatch-work/SKILL.md#independent-reviewer-permissions) and the supplied plan path. Treat a missing writable evidence directory or manual approval routing as a dispatch configuration problem. Preserve all independent review and merge gates.
+
 Apply the dispatch-work notification protocol to reviewers and verification owners. Persist the verdict or blocker and notify the assigned coordinator before ending the turn. Check CI once at an actionable event. If pending, retain the gate and end the turn. Reconcile on a new authorized event or developer request. Do not watch CI or schedule a retry.
 
 Include the following instructions in every independent review request. Review the exact head against the approved scope. Give each finding a stable ID, one severity (High, Medium or Low), location, evidence, impact and verification steps. Recheck prior IDs and report fixed, open and new findings. State whether required gates are met and give an explicit verdict. Assess impact independently of which pass is available.

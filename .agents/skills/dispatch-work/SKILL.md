@@ -11,6 +11,16 @@ Record thread outcomes (or legacy process outcomes) and reconcile PR state. A co
 
 For each issue persist a review_fix_pass counter and repair history. Before dispatch, save the intended pass, base SHA, finding IDs and severities under the issue lock. Confirm the pass exactly once on actual worker start. Reconcile uncertain launches by thread and turn ID before retrying. Never reset passes for a new head, handoff or restart. Reuse the implementation thread. Send the pass number, eligible IDs and one link to the reviewer and CI evidence. Delegates read the details. Respect specific developer limits and existing approval, ownership, reserve and worker gates.
 
+## Independent reviewer permissions
+
+Use `defaults.independent_review_permissions` from projects.json. This is a launch contract for the coordinator. The App does not read this registry itself.
+
+1. Provision an isolated review worktree at the assigned SHA and a private, per-assignment review directory. Verify the directory is distinct from worker evidence and resolves beneath the assigned artifact root without symlink traversal. Supply the absolute approved plan and reference paths even if the plan is absent on the candidate branch. Check readability before handoff.
+2. Explicitly set `approvalPolicy: "on-request"`, `approvalsReviewer: "auto_review"` and `sandbox: "workspace-write"` on both App thread/start and thread/resume. Verify the effective reviewer, sandbox, model and cwd in the response. If the App reports user routing or cannot honor the profile, stop and return a configuration blocker. Never inherit a manual per-thread default.
+3. On every turn/start, including retries, explicitly repeat the two approval fields, set cwd to the review worktree and send `sandboxPolicy` with type `workspaceWrite`, networkAccess false and writableRoots containing the absolute private review directory. Use ordinary sandbox commands first. Confirm the effective policy from the turn metadata and persist the settings with the issue record. Acknowledge any mismatch before doing further work.
+4. Routine scope covers inspecting the assigned candidate, approved read-only historical inputs and reference material, isolated tests and builds, local browser checks, private captures, reports and checkpoint writes, and one notification to the verified coordinator. Keep verified Git content unchanged. Use a private umask for evidence. Request automatic review for necessary sandbox exceptions, including App socket access. Never grant broad shell, Docker, network, credential, production or App administrative access. Never respond to an approval on the developer’s behalf.
+5. If a standard operation is denied, use an allowed in-scope alternative or send the blocker to the coordinator. No manual fallback or repeated requests for the same permission. A scope expansion still requires developer authorization.
+
 ## Worker notification protocol
 
 1. At dispatch and every resume, pass the coordinator App thread ID from the verified assignment, the claim path, assigned worker role and thread, revision, checkpoint path and this protocol. Include it explicitly when the worker checkout has older instructions. Persist the recipient before dispatch. The launch receipt ends the coordinator turn. No status loops, blocking waits, polling, watchdogs, timers or scheduled wakeups in any session.
