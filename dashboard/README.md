@@ -1,5 +1,88 @@
 # Dashboard history collector
 
+## Private historical preview
+
+The historical preview is a separate, temporary read-only process. Record the
+original reviewed commit and the exact candidate commit separately. From a clean
+checkout of the candidate, build `dashboard/ui` with Node 22 (`npm ci`,
+`npm test`, `npm run build`) and install `dashboard/requirements.txt` in an
+isolated Python 3.12 environment. Keep the commit, build hashes and evidence
+in the assignment's private handoff.
+
+Use only the approved four-thread allowlist, native SQLite metadata and history
+files (including existing WAL/SHM sidecars), and selected historical assignment
+and audit records. Mount the input and build files read-only. Prepare a private
+configuration with absolute paths to those files and the matching UI build.
+Use an isolated runtime without a legacy database, projection, collector,
+credentials, or external network access. For an already authorized loopback
+arrangement on the preview host, the process command is:
+
+```sh
+env -u GITHUB_TOKEN -u GITHUB_TOKEN_FILE -u GITHUB_REPOS \
+  HISTORICAL_PREVIEW=1 \
+  HISTORICAL_THREAD_IDS="${HISTORICAL_THREAD_IDS:?}" \
+  CODEX_STATE_DB="${CODEX_STATE_DB:?}" \
+  CODEX_HISTORY_DB="${CODEX_HISTORY_DB:?}" \
+  DASHBOARD_STATE="${DASHBOARD_STATE:?}" \
+  HISTORICAL_ORCHESTRATION_RECORDS="${HISTORICAL_ORCHESTRATION_RECORDS:?}" \
+  DASHBOARD_UI_DIST="${DASHBOARD_UI_DIST:?}" \
+  DASHBOARD_DB=/nonexistent/legacy.sqlite \
+  DASHBOARD_SOURCE_DB=/nonexistent/projection.sqlite \
+  "${PREVIEW_PYTHON:?}" -B -m uvicorn api:app --app-dir dashboard \
+  --host 127.0.0.1 --port "${PREVIEW_PORT:?}" --workers 1
+```
+
+For owner access, use the existing owner-authorized private forwarding mechanism
+to that specific loopback socket. For example, **if existing SSH local forwarding
+to the isolated preview host is already approved for the owner device**, use the
+device's existing SSH access, with both endpoints bound to loopback:
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes \
+  -L "127.0.0.1:${OWNER_PORT:?}:127.0.0.1:${PREVIEW_PORT:?}" \
+  "${APPROVED_PREVIEW_HOST:?}"
+```
+
+Open `http://127.0.0.1:<OWNER_PORT>/?historical=1` in that device's browser.
+On mobile use the already authorized per-device equivalent, if available.
+The forward destination must be in the same network namespace as the listener.
+If the available runtime is on a Docker internal network, an in-network browser
+can exercise it using its internal DNS alias, but an owner device requires its
+own approved private route. Historical mode limits HTTP requests to the replay,
+its built assets and the historical API, rejects write methods and applies
+`Cache-Control: no-store`. Access control is provided by the authorized private
+route. Keep the preview socket private, including on the owner device.
+
+### Owner acceptance procedure
+
+1. Privately record the actual forwarding/listener endpoints, authorized client
+   identity, browser and OS versions, UTC time and candidate SHA. Verify the
+   candidate tree and served UI assets against the recorded build. Open the
+   exact route on the authorized desktop and mobile browsers independently.
+2. Select each of the four presets, open and close safe source details using
+   desktop keyboard and mobile touch, then submit an independently selected
+   custom UTC cutoff within the allowed range and return to a preset. Compare
+   counts, roles, operations, observations and times against the original
+   time-bounded source. Include empty and unavailable values where applicable.
+3. Confirm out-of-range replay is rejected, live API routes and refresh writes
+   return 404, responses contain only scoped historical data and no raw source
+   identifiers, paths, prompts or tool outputs, and neither legacy persistence
+   nor background collection starts. Check the private access scope using only
+   the existing approved clients and route configuration.
+4. Record paired reference/candidate captures at the same cutoff and viewport
+   (1440×900 desktop and 390×844 mobile where possible), the actual client
+   viewport and interaction results, and sanitized network/response evidence in
+   the private handoff. Record actual owner access separately from in-container
+   browser checks and mobile emulation. Stop the isolated process and close its
+   forwarding session after verification.
+
+If the owner route or authorized desktop/mobile clients are unavailable, preserve
+the tested candidate and private evidence and mark owner access unverified. The
+remaining decision is the specific existing private route and clients authorized
+for the isolated preview. This procedure requires no production changes.
+
+## History collector setup
+
 Run from `dashboard/` with Python 3.8+ and SQLite 3.25+ (standard library).
 Use a dedicated database on local SSD, outside the input trees. Mount the input
 directories read-only. The collector has no orchestration, Docker or GitHub

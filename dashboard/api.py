@@ -10,8 +10,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from history.attribution import ATTRIBUTION_CONFLICT, reconcile_run_sessions
 
@@ -229,6 +229,24 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Codex read-only dashboard", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def historical_access(request: Request, call_next):
+    if os.getenv("HISTORICAL_PREVIEW") != "1":
+        return await call_next(request)
+
+    path = request.url.path
+    allowed = path in ("/", "/api/historical/overview") or path.startswith("/assets/")
+    if request.method not in ("GET", "HEAD") or not allowed:
+        response = JSONResponse({"detail": "Not available in historical preview"}, status_code=404)
+    elif path == "/" and "historical" not in request.query_params:
+        response = RedirectResponse("/?historical=1")
+    else:
+        response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
 
 def _historical_assignment(thread_id, cutoff):
     """Return only time-bounded role/issue links for an allowlisted thread."""

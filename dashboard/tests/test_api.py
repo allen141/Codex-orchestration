@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 import api
@@ -32,6 +33,30 @@ class ApiTests(unittest.TestCase):
     def tearDown(self):
         self.client.close()
         self.tmp.cleanup()
+
+    def test_historical_http_surface_excludes_live_routes(self):
+        # The fixture legacy database exists and is readable in normal mode.
+        with patch.dict(os.environ, {"HISTORICAL_PREVIEW": "1"}):
+            for path in ("/health", "/api/state", "/api/agents", "/api/overview",
+                         "/api/history", "/api/history/detail", "/api/history/delivery",
+                         "/api/capacity", "/api/freshness", "/api/refresh", "/docs",
+                         "/redoc", "/openapi.json"):
+                with self.subTest(path=path):
+                    response = self.client.get(path)
+                    self.assertEqual(response.status_code, 404)
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+            for method in ("POST", "PUT", "PATCH", "DELETE"):
+                for path in ("/api/refresh", "/api/historical/overview"):
+                    with self.subTest(method=method, path=path):
+                        self.assertEqual(self.client.request(method, path).status_code, 404)
+            response = self.client.get("/", follow_redirects=False)
+            self.assertEqual(response.status_code, 307)
+            self.assertEqual(response.headers["Location"], "/?historical=1")
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            response = self.client.get("/api/historical/overview?step=-1")
+            self.assertEqual(response.json(), {"detail": "Unknown checkpoint"})
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(self.client.get("/api/state?project=example/repo").status_code, 200)
 
     def test_health_and_scoped_state_are_read_only(self):
         self.assertEqual(self.client.get('/health').status_code, 503)
