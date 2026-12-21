@@ -1,5 +1,92 @@
 # Dashboard history collector
 
+## Private historical preview
+
+The historical preview is a separate, temporary read-only process. Record the
+original reviewed commit and the exact candidate commit separately. From a clean
+checkout of the candidate, build `dashboard/ui` with Node 22 (`npm ci`,
+`npm test`, `npm run build`) and install `dashboard/requirements.txt` in an
+isolated Python 3.12 environment. Keep the commit, build hashes and evidence
+in the assignment's private handoff.
+
+Use only the approved four-thread allowlist, native SQLite metadata and history
+files (including existing WAL/SHM sidecars), and selected historical assignment
+and audit records. Mount the input and build files read-only. Prepare a private
+configuration with absolute paths to those files and the matching UI build.
+Use an isolated runtime without a legacy database, projection, collector,
+credentials, or external network access. For an already authorized loopback
+arrangement on the preview host, the process command is:
+
+```sh
+env -u GITHUB_TOKEN -u GITHUB_TOKEN_FILE -u GITHUB_REPOS \
+  HISTORICAL_PREVIEW=1 LIVE_OVERVIEW=0 \
+  HISTORICAL_THREAD_IDS="${HISTORICAL_THREAD_IDS:?}" \
+  CODEX_STATE_DB="${CODEX_STATE_DB:?}" \
+  CODEX_HISTORY_DB="${CODEX_HISTORY_DB:?}" \
+  DASHBOARD_STATE="${DASHBOARD_STATE:?}" \
+  HISTORICAL_ORCHESTRATION_RECORDS="${HISTORICAL_ORCHESTRATION_RECORDS:?}" \
+  DASHBOARD_UI_DIST="${DASHBOARD_UI_DIST:?}" \
+  DASHBOARD_DB=/nonexistent/legacy.sqlite \
+  DASHBOARD_SOURCE_DB=/nonexistent/projection.sqlite \
+  "${PREVIEW_PYTHON:?}" -B -m uvicorn api:app --app-dir dashboard \
+  --host 127.0.0.1 --port "${PREVIEW_PORT:?}" --workers 1
+```
+
+### Automated private access verification
+
+Use an authorized automation-controlled browser outside the preview's internal
+network. An approved existing private forwarding route may be used, or create a
+temporary isolated test route. For example, run the preview on a dedicated
+internal container network, and a temporary authenticated HTTP forwarding
+process attached to that network and a second, dedicated internal client
+network. The forwarding process targets only the historical preview and
+accepts only the authorized test client. Use a fresh test-only authorization
+value scoped to the route, keep it out of logs and source control, and mount no
+personal credentials. Attach the browser only to the client network. Do not
+publish any host ports or attach either network to production. A separate
+browser context on the client network without authorization must receive a
+denial from the forwarding endpoint, including for direct API requests.
+
+When using the container arrangement, bind the API inside its dedicated
+network rather than to host interfaces. Keep both networks internal and remove
+only the created containers and networks after the test. Record exact private
+route configuration and commands in the restricted handoff. Historical mode
+limits the HTTP surface to the entry page, built assets, replay API, scoped
+Agents drill-down (`GET /api/direct/agents`), view mode and read-only health.
+It takes precedence over an inherited live mode flag, including for the Agents
+route regardless of its query parameters. It rejects live/legacy APIs and
+write methods, and uses `Cache-Control: no-store`.
+The private route is responsible for client authorization.
+
+1. Record the original reviewed SHA and candidate SHA, build hashes, authorized
+   client network membership, route, browser version and UTC time privately.
+   Verify served HTML and assets against the exact candidate build. Check the
+   historical health response, mode, and direct preview URL through the private
+   route. Record unauthorized denial separately from authorized success.
+2. At 1440×900 and 390×844, select each of the four presets and open and close
+   available safe source details. Use keyboard on desktop and touch emulation
+   on mobile. Check navigation and layout, submit an independently selected
+   custom UTC cutoff within range, and return to a preset. Compare scope,
+   counts, roles, operations and observations against time-bounded sources.
+   Include the empty checkpoint and unavailable data where applicable.
+3. Confirm out-of-range replay is rejected, live and legacy APIs and refresh
+   writes return 404, and responses contain only the scoped historical data.
+   Confirm read-only mounts, absence of legacy persistence or collection,
+   and failure of unauthorized access. Check that the browser cannot use a
+   direct backend alias and that no public listener was created.
+4. Record paired reference/candidate captures, browser settings and outcomes,
+   and sanitized response and route evidence privately. Verify cleanup of the
+   temporary route, preview and client resources. If access fails, retain
+   evidence and report the specific unmet gate.
+
+Automated desktop and mobile-emulated checks satisfy the revision 2 client
+requirement when the authorized private route and denial checks are proven.
+Personal device testing and sign-off are optional. An isolated container-only
+alias or screenshot is insufficient. Deployed-version access is verified
+separately during the integrated release, after protected merge and rollout.
+
+## History collector setup
+
 Run from `dashboard/` with Python 3.8+ and SQLite 3.25+ (standard library).
 Use a dedicated database on local SSD, outside the input trees. Mount the input
 directories read-only. The collector has no orchestration, Docker or GitHub

@@ -11,8 +11,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 import agent_details
 from history.attribution import ATTRIBUTION_CONFLICT, reconcile_run_sessions
@@ -238,19 +238,31 @@ app = FastAPI(title="Codex read-only dashboard", lifespan=lifespan)
 
 
 @app.middleware("http")
-async def direct_routes(request, call_next):
-    # The direct modes must not reach the legacy stores or collector routes.
-    if _direct_mode() and request.url.path.startswith("/api/"):
+async def direct_routes(request: Request, call_next):
+    path = request.url.path
+    if os.getenv("HISTORICAL_PREVIEW") == "1":
+        allowed = path in ("/", "/health", "/api/historical/overview", "/api/direct/agents", "/api/view-mode") or path.startswith("/assets/")
+        if request.method not in ("GET", "HEAD") or not allowed:
+            response = JSONResponse({"detail": "Not available in historical preview"}, status_code=404)
+        elif path == "/" and "historical" not in request.query_params:
+            response = RedirectResponse("/?historical=1")
+        else:
+            response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    # The live direct mode must not reach the legacy stores or collector routes.
+    if _direct_mode() and path.startswith("/api/"):
         allowed = {"/api/historical/overview", "/api/live/overview", "/api/direct/agents", "/api/view-mode"}
-        if request.method != "GET" or request.url.path not in allowed:
+        if request.method != "GET" or path not in allowed:
             return JSONResponse({"detail": "Route unavailable in direct Overview mode"}, status_code=404)
     return await call_next(request)
 
 
 @app.get("/api/view-mode")
 def view_mode():
-    return {"mode": "live" if os.getenv("LIVE_OVERVIEW") == "1" else
-            "historical" if os.getenv("HISTORICAL_PREVIEW") == "1" else "legacy"}
+    return {"mode": "historical" if os.getenv("HISTORICAL_PREVIEW") == "1" else
+            "live" if os.getenv("LIVE_OVERVIEW") == "1" else "legacy"}
 
 
 def _read_assignment_records(paths):
@@ -591,13 +603,14 @@ def _live_launches(claims, cutoff):
     return latest
 
 
-def _live_turn_gap(history, tid, latest, receipts, cutoff_s):
+def _live_turn_gap(history, tid, latest, receipts, cutoff_s, *, identity_only=False):
     """Check whether an eligible App receipt disagrees with readable history."""
     for turn, observed, terminal in receipts:
         if latest and turn == latest[0]:
             # Explicit native completion supersedes a possibly stale start
             # receipt. A terminal App receipt contradicts a native open turn.
-            if terminal and (latest[2] is None or latest[2] > cutoff_s):
+            # Agents compares the full timestamped terminal outcomes separately.
+            if not identity_only and terminal and (latest[2] is None or latest[2] > cutoff_s):
                 return "App completion and native turn history disagree."
             continue
         if latest:
@@ -617,7 +630,9 @@ def _live_turn_gap(history, tid, latest, receipts, cutoff_s):
         # The latest App launch itself is absent from the eligible history.
         # A same-turn terminal receipt can establish completion of that turn;
         # it cannot settle a conflicting open native turn.
-        if not terminal or (latest and (latest[2] is None or latest[2] > cutoff_s)):
+        # A detail roster needs the latest native turn itself, even when an
+        # App terminal receipt is sufficient to settle Overview's open count.
+        if identity_only or not terminal or (latest and (latest[2] is None or latest[2] > cutoff_s)):
             return "Native turn history is incomplete for a recorded App launch."
     return None
 
@@ -673,7 +688,7 @@ def _worker_count(rows):
 
 @app.get("/health")
 def health():
-    if os.getenv("LIVE_OVERVIEW") == "1":
+    if os.getenv("LIVE_OVERVIEW") == "1" and os.getenv("HISTORICAL_PREVIEW") != "1":
         try:
             snapshot = _cached_live_snapshot()
             if snapshot["open_count"] is None:
@@ -867,7 +882,7 @@ def _cached_live_snapshot():
 
 @app.get("/api/live/overview")
 def live_overview():
-    if os.getenv("LIVE_OVERVIEW") != "1":
+    if os.getenv("LIVE_OVERVIEW") != "1" or os.getenv("HISTORICAL_PREVIEW") == "1":
         raise HTTPException(status_code=404, detail="Live Overview is disabled")
     return JSONResponse(_cached_live_snapshot(), headers={"Cache-Control": "no-store"})
 
@@ -877,7 +892,7 @@ def direct_agents(historical: bool = False, step: int = 0, at: Optional[str] = N
     """Read a bounded session roster without consulting the legacy collector."""
     if not _direct_mode():
         raise HTTPException(status_code=404, detail="Direct Agents is disabled")
-    if not historical and os.getenv("LIVE_OVERVIEW") != "1":
+    if os.getenv("HISTORICAL_PREVIEW") == "1" or os.getenv("LIVE_OVERVIEW") != "1":
         historical = True
     cutoff = _timestamp(_historical_cutoff(step, at)) if historical else datetime.now(timezone.utc)
     cutoff_ms = int(cutoff.timestamp()*1000)
@@ -902,6 +917,7 @@ def direct_agents(historical: bool = False, step: int = 0, at: Optional[str] = N
                     records.append({"thread_id": supervisor, "role": "coordinator", "at": observed})
             launches = _live_launches(claims.values(), cutoff)
         bound = agent_details.bound_records(records, cutoff, _timestamp)
+        detail_launches = _live_launches(records, cutoff)
         titles = agent_details.task_titles(records, cutoff, _timestamp)
         with closing(_source_connection(state_path)) as state, closing(_source_connection(history_path)) as history:
             state.execute("BEGIN")
@@ -918,7 +934,7 @@ def direct_agents(historical: bool = False, step: int = 0, at: Optional[str] = N
             rows = [agent_details.details(
                 history, meta, key, cutoff, historical,
                 _historical_assignment(meta[0], cutoff, assignments[meta[0]]), titles,
-                launches.get(meta[0], ()), bound, _live_turn_gap, _timestamp, error_column,
+                detail_launches.get(meta[0], ()), bound, _live_turn_gap, _timestamp, error_column,
             ) for meta, key in metadata]
         rows.sort(key=lambda row: (row["status"] == "Working", row["last_update"] or "", row["key"]), reverse=True)
         return JSONResponse({

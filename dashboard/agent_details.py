@@ -157,6 +157,29 @@ def task_titles(records, cutoff, timestamp):
             for issue, (observed, values) in titles.items() if len(values) == 1}
 
 
+def terminal_gap(observations, native_status, completed, closed, cutoff, historical, timestamp):
+    """Compare eligible same-turn terminal outcomes and event times."""
+    for record, _, launched in observations:
+        outcome = record.get("app_turn_status")
+        if outcome not in ("completed", "failed", "interrupted"):
+            continue
+        terminal = timestamp(record.get("completed_at"))
+        observed = timestamp(record.get("updated_at"))
+        # A later observation cannot establish an earlier historical outcome.
+        if (observed and observed > cutoff) or (terminal and terminal > cutoff):
+            continue
+        # Legacy receipts can carry a terminal event time without a separate
+        # observation time. Do not project an entirely undated terminal marker
+        # into a historical view.
+        if historical and observed is None and terminal is None:
+            continue
+        if terminal is None or terminal < launched or (observed and observed < terminal):
+            return "App terminal evidence is incomplete or inconsistent."
+        if not closed or outcome != native_status or int(terminal.timestamp()) != completed:
+            return "App terminal outcome or time and native turn history disagree."
+    return None
+
+
 def details(history, meta, key, cutoff, historical, assignment, titles, launches, bound, turn_gap, timestamp, error_column):
     tid, created, updated, native_model, native_effort, archived = meta
     cutoff_ms = int(cutoff.timestamp() * 1000)
@@ -184,8 +207,13 @@ def details(history, meta, key, cutoff, historical, assignment, titles, launches
     if turn:
         turn_id, started, completed, native_status, _, has_error = turn
         closed = completed is not None and started <= completed <= cutoff_s
-        gap = turn_gap(history, tid, turn, launches, cutoff_s)
+        gap = turn_gap(history, tid, turn, launches, cutoff_s, identity_only=True)
         observations = bound.get((tid, turn_id), [])
+        terminal_issue = terminal_gap(observations, native_status, completed, closed, cutoff, historical, timestamp)
+        # An error attached to a terminal event after a historical cutoff is
+        # mutable future evidence. An open error marker with no such timestamp
+        # cannot establish healthy progress.
+        eligible_error = has_error and not (historical and completed is not None and completed > cutoff_s)
         # Launch receipts are turn-specific. A receipt can recover historical
         # settings or conflict with a later mutable native snapshot.
         for field, receipt_field, allowed in (("model", "model", MODELS), ("effort", "reasoning_effort", EFFORTS)):
@@ -203,8 +231,12 @@ def details(history, meta, key, cutoff, historical, assignment, titles, launches
             evidence = "Latest native turn identity is ambiguous."
         elif gap:
             evidence = gap
+        elif terminal_issue:
+            evidence = terminal_issue
         elif completed is not None and completed < started:
             evidence = "Native turn timestamps disagree."
+        elif eligible_error:
+            evidence = "Native turn error evidence is present; status is unconfirmed."
         elif not historical and state_at is None:
             evidence = "Thread state observation is incomplete or later than the cutoff."
         elif closed and native_status == "completed" and has_error == 0:
@@ -251,8 +283,12 @@ def details(history, meta, key, cutoff, historical, assignment, titles, launches
             activity = "Turn ended"
         if ambiguous or gap:
             started, last_event, activity = None, None, None
+            settings = dict.fromkeys(settings)
+            setting_times = dict.fromkeys(setting_times)
     elif launches:
         evidence = "Native turn history is incomplete for a recorded App launch."
+        settings = dict.fromkeys(settings)
+        setting_times = dict.fromkeys(setting_times)
     return {"key": key, "role": role_label, "issue": issue, "task": task, "task_at": task_at,
             "model": settings["model"], "effort": settings["effort"],
             "model_at": setting_times["model"], "effort_at": setting_times["effort"],

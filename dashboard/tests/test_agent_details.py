@@ -193,6 +193,111 @@ class AgentDetailsTests(unittest.TestCase):
                        (self.seconds-1,))
         self.assertEqual(self.row("private-active")["status"], "Unknown")
 
+    def test_terminal_conflict_and_error_bearing_open_turn(self):
+        # R35-R1-001: a native completion cannot override an incompatible
+        # same-turn App terminal outcome, even if a second receipt agrees.
+        with sqlite3.connect(self.history) as db:
+            db.execute("UPDATE thread_turns SET status='completed',completed_at=? WHERE thread_id='private-active'",
+                       (self.seconds-3,))
+        self.claim.update(app_turn_status="failed", completed_at="2026-12-20T23:49:27Z",
+                          updated_at="2026-12-20T23:49:29Z")
+        self.claim["agreeing_copy"] = {**self.claim, "app_turn_status": "completed"}
+        self.write_claim()
+        row = self.row("private-active")
+        self.assertEqual(row["status"], "Unknown")
+        self.assertIn("disagree", row["status_evidence"])
+        self.assertTrue(self.snapshot()["coverage_incomplete"])
+        del self.claim["agreeing_copy"]
+        self.claim.update(app_turn_status="completed", completed_at="2026-12-20T23:49:26Z")
+        self.write_claim()
+        self.assertEqual(self.row("private-active")["status"], "Unknown")
+        self.claim["completed_at"] = "2026-12-20T23:49:27Z"
+        self.write_claim()
+        self.assertEqual(self.row("private-active")["status"], "Completed")
+        self.claim.pop("app_turn_status")
+        self.claim.pop("completed_at")
+        self.write_claim()
+        with sqlite3.connect(self.history) as db:
+            db.execute("UPDATE thread_turns SET status='inProgress',completed_at=NULL,error_json='private error' WHERE thread_id='private-active'")
+        row = self.row("private-active")
+        self.assertEqual(row["status"], "Unknown")
+        self.assertIn("error evidence", row["status_evidence"])
+        self.assertNotIn("private error", json.dumps(row))
+        with sqlite3.connect(self.history) as db:
+            db.execute("UPDATE thread_turns SET error_json=NULL WHERE thread_id='private-active'")
+        self.assertEqual(self.row("private-active")["status"], "Working")
+
+    def test_later_error_and_terminal_observations_do_not_cross_historical_cutoff(self):
+        with sqlite3.connect(self.history) as db:
+            db.execute("UPDATE thread_turns SET status='failed',completed_at=?,error_json='private error' WHERE thread_id='private-active'",
+                       (self.seconds+2,))
+        self.claim.update(app_turn_status="failed", completed_at="2026-12-20T23:49:32Z",
+                          updated_at="2026-12-20T23:49:33Z")
+        self.write_claim()
+        row = next(r for r in self.snapshot(historical=True)["sessions"] if r["key"] == "session-1")
+        self.assertEqual(row["status"], "Working")
+        self.assertNotIn("error", row["status_evidence"])
+        later = json.loads(api.direct_agents(historical=True, at="2026-12-20T23:49:34Z").body)
+        row = next(r for r in later["sessions"] if r["key"] == "session-1")
+        self.assertEqual(row["status"], "Unknown")
+        with sqlite3.connect(self.history) as db:
+            db.execute("UPDATE thread_turns SET status='completed',completed_at=?,error_json=NULL WHERE thread_id='private-active'",
+                       (self.seconds-3,))
+        self.claim.update(completed_at="2026-12-20T23:49:27Z", updated_at="2026-12-20T23:49:31Z")
+        self.write_claim()
+        row = next(r for r in self.snapshot(historical=True)["sessions"] if r["key"] == "session-1")
+        self.assertEqual(row["status"], "Completed")
+        later = json.loads(api.direct_agents(historical=True, at="2026-12-20T23:49:31Z").body)
+        self.assertEqual(next(r for r in later["sessions"] if r["key"] == "session-1")["status"], "Unknown")
+
+    def test_latest_missing_terminal_turn_withholds_old_details_until_catchup(self):
+        # R35-R1-002: Overview can settle its open count from a terminal
+        # receipt, while Agents must wait for the matching native turn.
+        with sqlite3.connect(self.history) as db:
+            db.execute("UPDATE thread_turns SET status='completed',completed_at=? WHERE thread_id='private-active'",
+                       (self.seconds-3,))
+        self.claim.update(turn_id="later-turn", started_at="2026-12-20T23:49:28Z",
+                          app_turn_status="completed", completed_at="2026-12-20T23:49:29Z",
+                          updated_at="2026-12-20T23:49:30Z")
+        self.claim["launch_receipt"].update(turn_id="later-turn", at="2026-12-20T23:49:28Z")
+        self.write_claim()
+        row = self.row("private-active")
+        self.assertEqual(row["status"], "Unknown")
+        self.assertIn("incomplete", row["status_evidence"])
+        for field in ("started_at", "last_update", "activity", "model", "effort", "model_at", "effort_at", "status_at"):
+            self.assertIsNone(row[field], field)
+        self.assertTrue(self.snapshot()["coverage_incomplete"])
+        replay = next(r for r in self.snapshot(historical=True)["sessions"] if r["key"] == "session-1")
+        self.assertEqual(replay["status"], "Unknown")
+        self.assertIsNone(replay["started_at"])
+        with sqlite3.connect(self.history) as db:
+            db.execute("INSERT INTO thread_turns VALUES (?,?,?,?,?,2,NULL)",
+                       ("private-active", "later-turn", self.seconds-2, self.seconds-1, "completed"))
+        recovered = self.row("private-active")
+        self.assertEqual(recovered["key"], row["key"])
+        self.assertEqual(recovered["status"], "Completed")
+        self.assertEqual(recovered["started_at"], "2026-12-20T23:49:28Z")
+        self.assertEqual(recovered["last_update"], "2026-12-20T23:49:29Z")
+        self.assertEqual(recovered["activity"], "Turn ended")
+        # A native turn ordered after the old receipt supersedes it, including
+        # when the older turn row was pruned.
+        with sqlite3.connect(self.history) as db:
+            db.execute("DELETE FROM thread_turns WHERE turn_id='later-turn'")
+            db.execute("INSERT INTO thread_turns VALUES (?,?,?,?,?,3,NULL)",
+                       ("private-active", "newest-turn", self.seconds-1, None, "inProgress"))
+        newest = self.row("private-active")
+        self.assertEqual(newest["status"], "Working")
+        self.assertEqual(newest["started_at"], "2026-12-20T23:49:29Z")
+
+    def test_historical_preview_overrides_live_flag_for_agents(self):
+        with patch.dict(os.environ, {"HISTORICAL_PREVIEW": "1", "LIVE_OVERVIEW": "1"}), \
+                patch.object(api, "_live_records", side_effect=AssertionError("live read in preview")):
+            payload = self.snapshot(historical=False)
+            self.assertEqual(payload["cutoff_utc"], "2026-12-20T23:49:30Z")
+            self.assertEqual({r["key"] for r in payload["sessions"]},
+                             {"session-1", "session-2", "session-3"})
+            self.assertTrue(all(r["archived"] is None for r in payload["sessions"]))
+
     def test_unavailable_empty_and_disabled(self):
         with sqlite3.connect(self.state) as db:
             db.execute("DELETE FROM threads")
