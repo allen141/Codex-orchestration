@@ -8,7 +8,7 @@ const badge = value => value === 'Verified merge' ? 'verified' : ['Held','Rolled
 function Checks({data}) {
  const start = Date.parse(data.start_utc), end = Date.parse(data.cutoff_utc);
  const span = Math.max(1, end-start+1);
- const buckets = Array.from({length:7}, (_,index) => ({at:start+Math.floor(index*span/7), count:0}));
+ const buckets = Array.from({length:7}, (_,index) => ({at:start+Math.floor(index*span/7), end:start+Math.floor((index+1)*span/7)-1, count:0}));
  const unique = new Map();
  for (const row of data.rows) {
   for (const event of row.events) {
@@ -25,9 +25,9 @@ function Checks({data}) {
  const peak = Math.max(1,...buckets.map(bucket=>bucket.count));
  const format = new Intl.DateTimeFormat('en-GB',span>86400000?{timeZone:'UTC',month:'short',day:'numeric'}:{timeZone:'UTC',hour:'2-digit',minute:'2-digit'});
  return <div className="history-checks">
-  <h3>Recorded successful workflow checks</h3>
+  <h3>Successful workflow checks · interval end (UTC)</h3>
   {total ? <div className="history-check-bars" role="img" aria-label={`${total} recorded successful workflow runs in the selected range`}>
-   {buckets.map((bucket,index) => <div key={index}><strong>{bucket.count}</strong><span><i style={{height:`${Math.round(bucket.count/peak*100)}%`}}/></span><small>{format.format(bucket.at)}</small></div>)}
+   {buckets.map((bucket,index) => <div key={index} title={`${time(bucket.at)} – ${time(Math.max(bucket.at,bucket.end))}`}><strong>{bucket.count}</strong><span><i style={{height:`${Math.round(bucket.count/peak*100)}%`}}/></span><small>{format.format(Math.max(bucket.at,bucket.end))}</small></div>)}
   </div> : <p className="context">No successful workflow run recorded in this range.</p>}
  </div>;
 }
@@ -103,7 +103,7 @@ export default function DirectHistory({live, query, onReturn}) {
  const held = rows.filter(item => item.status === 'Held' || item.release === 'Held').length;
  const rolledBack = rows.filter(item => item.status === 'Rolled back').length;
  return <div className="direct-history">
-  <button type="button" className="agent-link" onClick={onReturn}>← Return to Overview</button>
+  <div className="history-toolbar"><button type="button" className="agent-link" onClick={onReturn}>← Return to Overview</button>
   <form className="history-range" onSubmit={event => {event.preventDefault();setCustom({from,through});}}>
    <label>Time range <select value={days} onChange={event => {setDays(event.target.value);setCustom(null);}}>
     <option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="custom">Custom UTC range</option>
@@ -112,7 +112,7 @@ export default function DirectHistory({live, query, onReturn}) {
     {live && <label>Through (UTC)<input required type="datetime-local" value={through} onChange={event => setThrough(event.target.value)}/></label>}
     <button type="submit" className="agent-link">Apply range</button></>}
    <button type="button" className="agent-link" onClick={() => setRefresh(current => current+1)}>{live ? 'Refresh' : 'Reload checkpoint'}</button>
-  </form>
+  </form></div>
   {!active && <p role="status" className="context">Loading delivery evidence…</p>}
   {error && <p role="alert" className="alert">History source or time range unavailable. Check the range and retry.</p>}
   {data && <>
@@ -125,7 +125,7 @@ export default function DirectHistory({live, query, onReturn}) {
         <div><small>Verified merges</small><strong>{data.coverage_incomplete ? (verified ? `≥${verified}` : '—') : verified}</strong></div>
         <div><small>Held candidates / releases</small><strong>{data.coverage_incomplete ? (held ? `≥${held}` : '—') : held}</strong></div>
         <div><small>Rolled back</small><strong>{data.coverage_incomplete ? (rolledBack ? `≥${rolledBack}` : '—') : rolledBack}</strong></div>
-       </div><p className="context">Counts cover recorded candidate identities in this range.</p><Checks data={data}/>
+       </div><p className="context">Recorded candidates and release holds may overlap.</p><Checks data={data}/>
       </section>
       <section className="agents-panel"><h2>Delivery history</h2>
        {rows.length ? rows.map(item => <button type="button" className="agent-row history-row" key={item.key} aria-pressed={selected === item.key} onClick={event => select(event,item)}>

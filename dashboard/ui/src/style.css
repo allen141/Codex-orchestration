@@ -116,3 +116,20 @@ body:has(.historical-view){min-height:100vh}
 .history-check-bars i{display:block;width:55%;background:#7362ed;border-radius:4px 4px 0 0}
 .history-check-bars small{font-size:.67rem;color:#59637b;white-space:nowrap}
 @media(max-width:650px){.history-checks{padding:0 .65rem .65rem}.history-check-bars{gap:.25rem}.history-check-bars small{font-size:.58rem}}
+.history-toolbar{display:flex;flex-wrap:wrap;align-items:end;gap:.75rem;margin:.7rem 0}
+.direct-history .history-toolbar .history-range{margin:0}
+.historical-view:has(.direct-history)>header{margin-bottom:.55rem}
+.direct-history>.context{font-size:.83rem}
+.history-outcomes>.context{font-size:.8rem}
+@media(max-width:650px){
+ .overview-view.historical-view:has(.direct-history){padding-top:.9rem}
+ .history-toolbar{gap:.4rem;margin:.5rem 0}
+ .history-toolbar>.agent-link{padding:.35rem .55rem;font-size:.76rem}
+ .direct-history .history-range{gap:.45rem}
+ .direct-history .history-range select,.direct-history .history-range button{min-height:36px}
+ .history-direct-layout{margin:.65rem 0;gap:.65rem}
+ .history-direct-left{gap:.65rem}
+ .history-outcomes h2{padding:.65rem}
+ .history-outcome-counts{padding:.55rem}
+ .history-outcomes>.context{padding:0 .65rem .55rem}
+}
