@@ -101,8 +101,11 @@ class RecoveryTests(unittest.TestCase):
         (self.root / "backup" / "manifest.json").write_bytes(b"[" * 2000 + b"0" + b"]" * 2000)
         for command in ("preflight", "rehearse"):
             with self.subTest(command=command):
-                result = self.cli(command, 1, "invalid or unavailable")
-                self.assertEqual(result.stdout, "STOP invalid or unavailable fixture evidence\n")
+                result = self.cli(command, 1, "STOP ")
+                # Python versions differ in whether parsing this depth raises
+                # RecursionError or succeeds and rejects the receipt's shape.
+                self.assertIn(result.stdout, ("STOP invalid or unavailable fixture evidence\n",
+                                              "STOP invalid backup receipt\n"))
 
     def test_duplicate_manifest_key(self):
         (self.root / "backup" / "manifest.json").write_bytes(b'{"source": 1, "source": 2}')
