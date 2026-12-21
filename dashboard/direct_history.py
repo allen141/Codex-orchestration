@@ -374,7 +374,7 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
             gap()
             continue
         if worker in worker_ids or (outcome == "Approved" and (record.get("approved") is False or record.get("evidence_complete") is False)) or (
-                outcome == "Changes requested" and record.get("approved") is True) or record.get("status") in ("blocked", "assigned", "in_progress"):
+                outcome == "Changes requested" and record.get("approved") is True) or record.get("status") not in (None, "reviewed", "review_result"):
             outcome = "Unknown"
         pr = record_pr(record)
         if not pr and any(record.get(key) is not None for key in ("pr", "pr_number")):
@@ -471,13 +471,14 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
     verification_at = timestamp(verification.get("completed_at"))
     verification_effective = timestamp(checkpoint.get("verified_at")) or verification_at
     gates = object_at(checkpoint, "gates")
+    verifier_gates = object_at(verification, "gates")
     required = ("acceptance", "safety", "privacy", "runtime", "merge_identity", "image_verified")
     critical = required + ("data", "design", "mandatory_checks", "required_checks",
                            "merged_main_ci", "independent_review", "protected_merge")
     gate_pass = (checkpoint.get("evidence_complete") is True
                  and all(gates.get(name, checkpoint.get(name)) is True for name in required)
                  and not any(gates.get(name) is False or checkpoint.get(name) is False
-                             or verification.get(name) is False for name in critical)
+                             or verification.get(name) is False or verifier_gates.get(name) is False for name in critical)
                  and verification.get("evidence_complete") is not False)
     verifier, verification_turn = turn_identity(verification)
     verification_at = observed_time(verification, verification_at)
@@ -495,6 +496,7 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
         and verification_effective and verification_at and effective <= verification_effective <= verification_at <= cutoff
         and checkpoint.get("status") == "verification_result" and gate_pass
         and checkpoint.get("verdict") in (None, "pass") and verification.get("verdict") in (None, "pass")
+        and verification.get("status") in (None, "verified", "verification_result")
         and (checkpoint.get("verdict") == "pass" or
              claim.get("delivery_verified") is True and verification.get("status") == "verification_result")
         and (verification.get("verdict") == "pass" or verification.get("status") in ("verified", "verification_result")))

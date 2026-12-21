@@ -274,6 +274,12 @@ class DirectHistoryTests(unittest.TestCase):
         self.assertNotIn("Verification", row["stages"])
         self.assertNotIn("Release", row["stages"])
         self.claim["last_checkpoint"]["gates"]["safety"] = True
+        self.claim["verification"]["gates"] = {"safety": False}
+        self.assertNotIn("Verification", self.snapshot()["rows"][0]["stages"])
+        del self.claim["verification"]["gates"]
+        self.claim["verification"]["status"] = "failed"
+        self.assertNotIn("Verification", self.snapshot()["rows"][0]["stages"])
+        del self.claim["verification"]["status"]
         self.claim["last_checkpoint"]["sha"] = HEAD
         self.assertNotIn("Release", self.snapshot()["rows"][0]["stages"])
         self.claim["last_checkpoint"]["sha"] = MERGE
