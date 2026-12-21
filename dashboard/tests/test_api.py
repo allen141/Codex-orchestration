@@ -36,8 +36,12 @@ class ApiTests(unittest.TestCase):
 
     def test_historical_http_surface_excludes_live_routes(self):
         # The fixture legacy database exists and is readable in normal mode.
-        with patch.dict(os.environ, {"HISTORICAL_PREVIEW": "1"}):
-            for path in ("/health", "/api/state", "/api/agents", "/api/overview",
+        # An inherited live flag must not activate live reads in an isolated replay.
+        with patch.dict(os.environ, {"HISTORICAL_PREVIEW": "1", "LIVE_OVERVIEW": "1",
+                                     "CODEX_STATE_DB": str(Path(self.tmp.name) / "missing-state.sqlite"),
+                                     "CODEX_HISTORY_DB": str(Path(self.tmp.name) / "missing-history.sqlite")}), \
+                patch.object(api, "_cached_live_snapshot") as live_snapshot:
+            for path in ("/api/live/overview", "/api/state", "/api/agents", "/api/overview",
                          "/api/history", "/api/history/detail", "/api/history/delivery",
                          "/api/capacity", "/api/freshness", "/api/refresh", "/docs",
                          "/redoc", "/openapi.json"):
@@ -56,6 +60,14 @@ class ApiTests(unittest.TestCase):
             response = self.client.get("/api/historical/overview?step=-1")
             self.assertEqual(response.json(), {"detail": "Unknown checkpoint"})
             self.assertEqual(response.headers["Cache-Control"], "no-store")
+            response = self.client.get("/api/view-mode")
+            self.assertEqual(response.json(), {"mode": "historical"})
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            response = self.client.get("/health")
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(self.client.get("/api/historical/overview?step=0").status_code, 503)
+            live_snapshot.assert_not_called()
         self.assertEqual(self.client.get("/api/state?project=example/repo").status_code, 200)
 
     def test_health_and_scoped_state_are_read_only(self):

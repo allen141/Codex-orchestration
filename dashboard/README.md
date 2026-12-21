@@ -19,7 +19,7 @@ arrangement on the preview host, the process command is:
 
 ```sh
 env -u GITHUB_TOKEN -u GITHUB_TOKEN_FILE -u GITHUB_REPOS \
-  HISTORICAL_PREVIEW=1 \
+  HISTORICAL_PREVIEW=1 LIVE_OVERVIEW=0 \
   HISTORICAL_THREAD_IDS="${HISTORICAL_THREAD_IDS:?}" \
   CODEX_STATE_DB="${CODEX_STATE_DB:?}" \
   CODEX_HISTORY_DB="${CODEX_HISTORY_DB:?}" \
@@ -32,54 +32,56 @@ env -u GITHUB_TOKEN -u GITHUB_TOKEN_FILE -u GITHUB_REPOS \
   --host 127.0.0.1 --port "${PREVIEW_PORT:?}" --workers 1
 ```
 
-For owner access, use the existing owner-authorized private forwarding mechanism
-to that specific loopback socket. For example, **if existing SSH local forwarding
-to the isolated preview host is already approved for the owner device**, use the
-device's existing SSH access, with both endpoints bound to loopback:
+### Automated private access verification
 
-```sh
-ssh -N -o ExitOnForwardFailure=yes \
-  -L "127.0.0.1:${OWNER_PORT:?}:127.0.0.1:${PREVIEW_PORT:?}" \
-  "${APPROVED_PREVIEW_HOST:?}"
-```
+Use an authorized automation-controlled browser outside the preview's internal
+network. An approved existing private forwarding route may be used, or create a
+temporary isolated test route. For example, run the preview on a dedicated
+internal container network, and a temporary authenticated HTTP forwarding
+process attached to that network and a second, dedicated internal client
+network. The forwarding process targets only the historical preview and
+accepts only the authorized test client. Use a fresh test-only authorization
+value scoped to the route, keep it out of logs and source control, and mount no
+personal credentials. Attach the browser only to the client network. Do not
+publish any host ports or attach either network to production. A separate
+browser context on the client network without authorization must receive a
+denial from the forwarding endpoint, including for direct API requests.
 
-Open `http://127.0.0.1:<OWNER_PORT>/?historical=1` in that device's browser.
-On mobile use the already authorized per-device equivalent, if available.
-The forward destination must be in the same network namespace as the listener.
-If the available runtime is on a Docker internal network, an in-network browser
-can exercise it using its internal DNS alias, but an owner device requires its
-own approved private route. Historical mode limits HTTP requests to the replay,
-its built assets and the historical API, rejects write methods and applies
-`Cache-Control: no-store`. Access control is provided by the authorized private
-route. Keep the preview socket private, including on the owner device.
+When using the container arrangement, bind the API inside its dedicated
+network rather than to host interfaces. Keep both networks internal and remove
+only the created containers and networks after the test. Record exact private
+route configuration and commands in the restricted handoff. Historical mode
+limits the HTTP surface to the entry page, built assets, replay API, view mode
+and read-only health. It takes precedence over an inherited live mode flag,
+rejects live/legacy APIs and write methods, and uses `Cache-Control: no-store`.
+The private route is responsible for client authorization.
 
-### Owner acceptance procedure
+1. Record the original reviewed SHA and candidate SHA, build hashes, authorized
+   client network membership, route, browser version and UTC time privately.
+   Verify served HTML and assets against the exact candidate build. Check the
+   historical health response, mode, and direct preview URL through the private
+   route. Record unauthorized denial separately from authorized success.
+2. At 1440×900 and 390×844, select each of the four presets and open and close
+   available safe source details. Use keyboard on desktop and touch emulation
+   on mobile. Check navigation and layout, submit an independently selected
+   custom UTC cutoff within range, and return to a preset. Compare scope,
+   counts, roles, operations and observations against time-bounded sources.
+   Include the empty checkpoint and unavailable data where applicable.
+3. Confirm out-of-range replay is rejected, live and legacy APIs and refresh
+   writes return 404, and responses contain only the scoped historical data.
+   Confirm read-only mounts, absence of legacy persistence or collection,
+   and failure of unauthorized access. Check that the browser cannot use a
+   direct backend alias and that no public listener was created.
+4. Record paired reference/candidate captures, browser settings and outcomes,
+   and sanitized response and route evidence privately. Verify cleanup of the
+   temporary route, preview and client resources. If access fails, retain
+   evidence and report the specific unmet gate.
 
-1. Privately record the actual forwarding/listener endpoints, authorized client
-   identity, browser and OS versions, UTC time and candidate SHA. Verify the
-   candidate tree and served UI assets against the recorded build. Open the
-   exact route on the authorized desktop and mobile browsers independently.
-2. Select each of the four presets, open and close safe source details using
-   desktop keyboard and mobile touch, then submit an independently selected
-   custom UTC cutoff within the allowed range and return to a preset. Compare
-   counts, roles, operations, observations and times against the original
-   time-bounded source. Include empty and unavailable values where applicable.
-3. Confirm out-of-range replay is rejected, live API routes and refresh writes
-   return 404, responses contain only scoped historical data and no raw source
-   identifiers, paths, prompts or tool outputs, and neither legacy persistence
-   nor background collection starts. Check the private access scope using only
-   the existing approved clients and route configuration.
-4. Record paired reference/candidate captures at the same cutoff and viewport
-   (1440×900 desktop and 390×844 mobile where possible), the actual client
-   viewport and interaction results, and sanitized network/response evidence in
-   the private handoff. Record actual owner access separately from in-container
-   browser checks and mobile emulation. Stop the isolated process and close its
-   forwarding session after verification.
-
-If the owner route or authorized desktop/mobile clients are unavailable, preserve
-the tested candidate and private evidence and mark owner access unverified. The
-remaining decision is the specific existing private route and clients authorized
-for the isolated preview. This procedure requires no production changes.
+Automated desktop and mobile-emulated checks satisfy the revision 2 client
+requirement when the authorized private route and denial checks are proven.
+Personal device testing and sign-off are optional. An isolated container-only
+alias or screenshot is insufficient. Deployed-version access is verified
+separately during the integrated release, after protected merge and rollout.
 
 ## History collector setup
 
@@ -360,3 +362,33 @@ from `dashboard/`; it checks repeat start, recovery after a projector failure,
 update hook invocation, clean stop and no post-stop polling. The host hook and
 Unraid plugin configuration are examples only and were not installed on a
 production host.
+
+## Isolated direct Overview
+
+The live Overview is opt-in through `LIVE_OVERVIEW=1`. Run the API and
+built UI in an isolated preview, with the native Codex state and thread-history
+SQLite databases (including WAL and SHM sidecars) and orchestration state
+mounted read-only. Set `CODEX_STATE_DB`, `CODEX_HISTORY_DB` and
+`DASHBOARD_STATE` to those authorized sources. The historical replay is
+available from the same UI when its approved `HISTORICAL_THREAD_IDS` and
+optional historical evidence inputs are configured. `HISTORICAL_PREVIEW=1`
+continues to provide the fixed replay alone.
+
+Direct mode queries the existing databases on demand. It starts no collector,
+initializes no dashboard database and disables legacy API routes and mutating
+refresh requests. The live view includes unarchived App user and agent-created
+threads, excluding Guardian reviews, and shows unresolved roles and
+contradictory turn evidence as unavailable or unconfirmed. Role and issue
+associations require timestamped orchestration evidence.
+
+The UI refreshes every 10 seconds while visible, with an immediate request when
+it returns to visibility. Hidden pages and closed views cancel pending requests
+and stop intervals. The server retains at most one sanitized observation in
+memory for five seconds and reports its original UTC observation time. An
+expired observation is reread from the sources. Failed reads return unavailable;
+a page with a previous successful observation labels it stale until recovery.
+The selected session details and historical cutoff are retained in the page URL
+across reloads. Direct mode requires no legacy volumes or GitHub token.
+
+This preview configuration is intended for isolated verification. The existing
+deployment and release configuration follows its separately approved rollout.
