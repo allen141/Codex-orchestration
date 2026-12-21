@@ -2,7 +2,7 @@
 // and interval; a returning page immediately starts a new observation.
 export const LIVE_REFRESH_MS = 10000;
 
-export function observeLive({document, window, fetch, onData, onError}) {
+export function observeLive({document, window, fetch, onData, onError, endpoint = '/api/live/overview'}) {
   let interval;
   let request;
   let closed = false;
@@ -13,7 +13,7 @@ export function observeLive({document, window, fetch, onData, onError}) {
     request = controller;
     const timeout = window.setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await fetch('/api/live/overview', {signal: controller.signal, cache: 'no-store'});
+      const response = await fetch(endpoint, {signal: controller.signal, cache: 'no-store'});
       if (!response.ok) throw Error();
       const data = await response.json();
       if (request === controller && !closed && !document.hidden) onData(data);
