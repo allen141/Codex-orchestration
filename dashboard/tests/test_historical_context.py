@@ -133,7 +133,7 @@ class HistoricalContextTests(unittest.TestCase):
             db.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, created_at_ms INTEGER, model TEXT, reasoning_effort TEXT, source TEXT)")
         with sqlite3.connect(history_db) as db:
             db.execute("CREATE TABLE thread_turns (thread_id TEXT, started_at INTEGER, completed_at INTEGER, status TEXT, rollout_ordinal INTEGER)")
-            db.execute("CREATE TABLE thread_items (thread_id TEXT, created_at_ms INTEGER, item_type TEXT, item_json TEXT)")
+            db.execute("CREATE TABLE thread_items (thread_id TEXT, created_at_ms INTEGER, completed_at_ms INTEGER, item_type TEXT, item_json TEXT)")
         previous = {key: os.environ.get(key) for key in ("HISTORICAL_PREVIEW", "HISTORICAL_THREAD_IDS", "CODEX_STATE_DB", "CODEX_HISTORY_DB")}
         try:
             os.environ["HISTORICAL_PREVIEW"] = "1"
@@ -166,7 +166,7 @@ class HistoricalContextTests(unittest.TestCase):
                 db.execute("INSERT INTO threads VALUES (?, ?, NULL, NULL, 'Codex')", (thread_id, cutoff_ms - 60000))
         with sqlite3.connect(history_db) as db:
             db.execute("CREATE TABLE thread_turns (thread_id TEXT, started_at INTEGER, completed_at INTEGER, status TEXT, rollout_ordinal INTEGER)")
-            db.execute("CREATE TABLE thread_items (thread_id TEXT, created_at_ms INTEGER, item_type TEXT, item_json TEXT)")
+            db.execute("CREATE TABLE thread_items (thread_id TEXT, created_at_ms INTEGER, completed_at_ms INTEGER, item_type TEXT, item_json TEXT)")
             # An earlier superseded D04 turn is still open; the later interrupted turn controls the cutoff state.
             db.execute("INSERT INTO thread_turns VALUES (?, ?, NULL, 'running', 1)", (selected[0], seconds("2026-12-20T23:59:00Z")))
             db.execute("INSERT INTO thread_turns VALUES (?, ?, ?, 'interrupted', 2)", (selected[0], seconds("2026-12-21T00:02:00Z"), seconds("2026-12-21T00:02:44Z")))
@@ -178,9 +178,9 @@ class HistoricalContextTests(unittest.TestCase):
             safe_command = json.dumps({"command": "sqlite check", "exitCode": 0})
             safe_at = int(api.datetime.fromisoformat("2026-12-21T00:02:20+00:00").timestamp() * 1000)
             # Archive relocation can duplicate the same safe activity item; the view should show it once.
-            for _ in range(2): db.execute("INSERT INTO thread_items VALUES (?, ?, 'commandExecution', ?)", (selected[0], safe_at, safe_command))
+            for _ in range(2): db.execute("INSERT INTO thread_items VALUES (?, ?, ?, 'commandExecution', ?)", (selected[0], safe_at, safe_at + 1000, safe_command))
             future_at = int(api.datetime.fromisoformat("2026-12-21T00:13:21+00:00").timestamp() * 1000)
-            db.execute("INSERT INTO thread_items VALUES (?, ?, 'commandExecution', ?)", (selected[0], future_at, safe_command))
+            db.execute("INSERT INTO thread_items VALUES (?, ?, ?, 'commandExecution', ?)", (selected[0], future_at, future_at + 1000, safe_command))
         previous = {key: os.environ.get(key) for key in ("HISTORICAL_PREVIEW", "HISTORICAL_THREAD_IDS", "CODEX_STATE_DB", "CODEX_HISTORY_DB")}
         try:
             os.environ["HISTORICAL_PREVIEW"] = "1"
@@ -198,3 +198,33 @@ class HistoricalContextTests(unittest.TestCase):
         self.assertEqual(len(payload["activity"]), 1)
         self.assertEqual(payload["activity"][0]["at"], "2026-12-21T00:02:20Z")
         self.assertEqual(payload["activity"][0]["result"], "passed")
+
+    def test_command_result_becomes_observable_at_completion(self):
+        with sqlite3.connect(":memory:") as history:
+            history.execute("CREATE TABLE thread_items (thread_id TEXT, created_at_ms INTEGER, completed_at_ms INTEGER, item_type TEXT, item_json TEXT)")
+            for thread, command in (("a", "sqlite check"), ("b", "npm test"), ("c", "backup check")):
+                history.execute("INSERT INTO thread_items VALUES (?, 1000, NULL, 'commandExecution', ?)",
+                                (thread, json.dumps({"command": command})))
+            threads = ["a", "b", "c", "d"]
+            before_completion = api._historical_activity(history, threads, 2000)
+            self.assertEqual([event["result"] for event in before_completion], ["unconfirmed"] * 3)
+            for thread, command, exit_code, completed_at in (
+                ("a", "sqlite check", 0, 3000),
+                ("b", "npm test", 1, 3000),
+                ("c", "backup check", 0, None),
+            ):
+                history.execute("UPDATE thread_items SET completed_at_ms=?, item_json=? WHERE thread_id=?",
+                                (completed_at, json.dumps({"command": command, "exitCode": exit_code, "output": "private fixture output"}), thread))
+            history.execute("INSERT INTO thread_items VALUES ('d', 3000, 3000, 'commandExecution', ?)",
+                            (json.dumps({"command": "rollback check", "exitCode": 0}),))
+
+            # The final state and later command cannot change an earlier view.
+            for cutoff in (2000, 2999):
+                self.assertEqual(api._historical_activity(history, threads, cutoff), before_completion)
+            for cutoff in (3000, 4000):
+                activity = api._historical_activity(history, threads, cutoff)
+                self.assertEqual([event["operation"] for event in activity],
+                                 ["SQLite check", "Test run", "Backup check", "Rollback operation"])
+                self.assertEqual([event["result"] for event in activity],
+                                 ["passed", "failed", "unconfirmed", "passed"])
+                self.assertNotIn("private fixture output", json.dumps(activity))
