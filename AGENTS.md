@@ -2,6 +2,10 @@
 
 ## Workers
 
+At assignment and on resume, read the target repository’s AGENTS.md and applicable local skills in `.agents/skills/*/SKILL.md` before setup. For this repo’s dashboard use [dashboard-development](.agents/skills/dashboard-development/SKILL.md). Reuse verified commands and check them against the current checkout. If a guide is missing or stale, use the project scripts, CI and prior verified handoff and continue within scope.
+
+Implementers maintain the relevant project skill when a verified setup, test or recovery procedure changes. Keep commands in project scripts where practical. Reviewers report corrections without editing the candidate. If skill edits are protected or outside scope, include the proposed change in the private handoff and continue independent work.
+
 Use the role and scope in your assignment. You already own that work. Handle setup, debugging, testing and routine recovery directly. Check the actual working directory, paths, tools and inputs. Try safe alternatives within your permissions, verify the result and continue. Respect denials. Keep local retries and diagnostics in your session.
 
 If one finding is blocked, finish every independent fix and check. Document the dependency and remaining gaps. Never claim a blocked gate passed. Run your own builds, tests and browser checks to completion, collect exit codes and diagnose failures. The prohibition on waiting applies to monitoring other chats and external CI. It does not apply to collecting results from your own commands.

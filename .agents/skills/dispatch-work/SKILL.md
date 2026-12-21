@@ -93,6 +93,10 @@ Record model, effort, rationale and available usage evidence per turn. Favor tot
 
 ## Worker instructions
 
+At every dispatch or resume, identify the target checkout’s applicable repository skills from its AGENTS.md and skill descriptions. Give the worker their paths and any private verified setup or test reference. Include these instructions even for older checkouts. Use an explicitly supplied trusted same-project guide when the candidate predates it, checking compatibility at the assigned revision. Never import another project's environment or modify a review checkout to install a skill.
+
+Tell workers to consult applicable local skills before probing tools, reuse verified procedures and check current scripts and CI when guidance is missing or stale. Skills confer no permissions. Implementers update or create a focused project skill when they verify a reusable missing procedure or fix an obsolete one within scope. Test changed commands and keep host paths and private inputs configurable. If edits are restricted, pass the correction to the project owner in the handoff. No extra checkpoint or mandatory skill change for routine work.
+
 Give the worker the role, approved outcome, constraints, worktree, reference and evidence paths, acceptance checks and notification target. Keep registry reconciliation, permission metadata, retry accounting and worker allocation with the dispatcher. Pass the independent-work and local command completion rules explicitly, including on resume. Send the relevant role instructions and the notification contract.
 
 The worker independently resolves local setup, path, toolchain, dependency, fixture, browser and test issues. Allow in-scope retries within budget without intermediate approval or coordinator involvement. The reviewer may correct their own setup and checks but must leave the candidate unchanged. Keep required review, privacy and release gates intact.

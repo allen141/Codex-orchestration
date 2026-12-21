@@ -49,6 +49,10 @@ Prefer increasing effort on a suitable model first. Choose Sol directly when the
 
 The dispatcher supplies the assignment and authorized environment. Implementers and reviewers independently troubleshoot routine failures, choose permitted tools and verify their own results. A reviewer leaves the candidate unchanged. Keep retries local and notify the coordinator only for the requested handoff or an unresolved blocker. Permission checks and dispatch records belong to the dispatcher.
 
+## Repository skills
+
+Each project owns its setup, run, test and troubleshooting instructions in `.agents/skills/<name>/SKILL.md`. Link them from that project's AGENTS.md. Keep scheduling, handoffs and release rules in orchestration policy. This repository also hosts an application, so its [dashboard development skill](.agents/skills/dashboard-development/SKILL.md) applies to dashboard work only. Keep machine-specific paths, credentials, sample identifiers and private evidence out of shared guides.
+
 ## Candidate handoff
 
 The developer worker owns environment setup, implementation, testing, self-review and corrections. Hand off one candidate with the exact commit, acceptance checklist, test results and relevant browser evidence. The coordinator handles notified milestones and blockers. Run CI alongside independent review and reuse the independent reviewer for the issue when available. Each changed commit needs a fresh verdict and current checks.
