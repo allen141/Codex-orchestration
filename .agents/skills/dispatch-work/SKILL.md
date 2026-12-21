@@ -11,6 +11,30 @@ Record thread outcomes (or legacy process outcomes) and reconcile PR state. A co
 
 For each issue persist a review_fix_pass counter and repair history. Before dispatch, save the intended pass, base SHA, finding IDs and severities under the issue lock. Confirm the pass exactly once on actual worker start. Reconcile uncertain launches by thread and turn ID before retrying. Never reset passes for a new head, handoff or restart. Reuse the implementation thread. Send the pass number, eligible IDs and one link to the reviewer and CI evidence. Delegates read the details. Respect specific developer limits and existing approval, ownership, reserve and worker gates.
 
+## Administrative recovery before escalation
+
+Apply `defaults.administrative_recovery` on dispatch, resumption and validated notifications. A missing receipt field is unknown. Never map it directly to a developer hold. Keep the original release active while resolving a routine problem within scope. No background work or timers.
+
+1. Under the issue lock check the released revision, exact PR head, role, worktree, App identity, usage and holds. Reconcile existing dispatch intent and latest turn before any send. Leave developer pauses, owner review, production holds and exhausted limits intact. Never change owner, permissions scope or candidate to resolve a discrepancy.
+2. For an unconfirmed review context, read the App thread metadata without turns and locate its rollout by exact thread ID. Project only the matching `turn_context` fields for the assigned turn. Compare with the claim and explicit launch profile. Ignore unrelated records, previous setup turns and stale thread defaults. Never read chat text or tool results. Use the metadata check below. If matched, persist the evidence with the launch, remove only this administrative blocker and continue the assignment. A match verifies configuration only, never the review verdict.
+3. For a missing plan, resolve the approved revision from its pinned policy commit, verify the copy in the private review folder and pass its absolute path. For missing historical data verify the resolved read-only source location, without copying records or expanding access. For ambiguous role text verify the assignment against the existing App thread, role and worktree. Only correct the handoff when evidence agrees.
+4. If the worker is active, keep its slot and send at most one necessary correction to the current turn. End the coordinator turn. If evidence has not appeared yet, leave verification pending for the next event. Never poll. Before any sensitive action the reviewer must verify the effective profile. If the worker has already produced a matching verdict, process it once. An ended setup turn or stale checkpoint is not a verdict.
+5. When the same worker ended without a verdict and the cause is resolved, resume that thread directly with the actual assignment and explicit settings. Persist the intent first. Deduplicate by repository, issue, revision, role, SHA, thread and triggering transition. Record the resulting turn ID and one recovery against this assignment across restarts. No extra setup loop. If a send is uncertain, reconcile before any further action. Use the separate recovery limit, never consume a review repair pass for administrative recovery.
+6. Escalate once with evidence for unresolved access or identity, new scope, actual denial, contradictory effective permissions, or exhausted recovery. Preserve the candidate and claim. A notification, check result or repaired path can never lift a developer hold. All existing CI, independent verdict and owner acceptance gates still apply.
+
+### Exact turn metadata check
+
+Use this read-only check with the verified rollout path, assigned turn ID, independent review claim and configured profile. Validate the rollout belongs to the claimed App thread before reading. Missing evidence stays pending. Record only the outcome, IDs and compared metadata.
+
+Run [review_context](scripts/review_context.py) from this policy checkout. Pass the path from thread/read with includeTurns false and the exact turn/start ID saved in the reviewer claim. Use the current issue record and registry, never a candidate-supplied script. A confirmed result permits continuation within the current authorization. A conflict closes the gate. An unconfirmed result does not revoke authorization or grant permission.
+
+```python
+from runpy import run_path
+check = run_path(".agents/skills/dispatch-work/scripts/review_context.py")["review_context"]
+result = check(thread["path"], receipt["id"], issue["reviewer"],
+               registry["defaults"]["independent_review_permissions"])
+```
+
 ## Independent reviewer permissions
 
 Use `defaults.independent_review_permissions` from projects.json. This is a launch contract for the coordinator. The App does not read this registry itself.

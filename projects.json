@@ -114,6 +114,14 @@
     "max_attempts": 3,
     "reserve_percent": 30,
     "paid_fallback": false,
+    "administrative_recovery": {
+      "eligible": ["review_turn_context_unconfirmed", "required_plan_unavailable", "worker_ownership_conflict", "historical_sources_unavailable"],
+      "evidence": "exact_thread_and_turn_context",
+      "max_corrective_resumes_per_assignment": 1,
+      "same_owner_only": true,
+      "allow_scope_change": false,
+      "consume_review_fix_pass": false
+    },
     "independent_review_permissions": {
       "approvalPolicy": "on-request",
       "approvalsReviewer": "auto_review",
