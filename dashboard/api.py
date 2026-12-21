@@ -370,7 +370,7 @@ def _historical_activity(history, thread_ids, cutoff_ms):
     labels = (("backup", "Backup check"), ("sqlite", "SQLite check"), ("rollback", "Rollback operation"), ("pytest", "Test run"), ("unittest", "Test run"), ("npm test", "Test run"))
     events = []
     for index, thread_id in enumerate(thread_ids):
-        for at_ms, item_json in history.execute("SELECT created_at_ms,item_json FROM thread_items WHERE thread_id=? AND item_type='commandExecution' AND created_at_ms<=? ORDER BY created_at_ms DESC LIMIT 120", (thread_id, cutoff_ms)):
+        for at_ms, completed_at_ms, item_json in history.execute("SELECT created_at_ms,completed_at_ms,item_json FROM thread_items WHERE thread_id=? AND item_type='commandExecution' AND created_at_ms<=? ORDER BY created_at_ms DESC LIMIT 120", (thread_id, cutoff_ms)):
             try: item = json.loads(item_json)
             except (TypeError, ValueError): continue
             command = item.get("command", "")
@@ -378,7 +378,9 @@ def _historical_activity(history, thread_ids, cutoff_ms):
             if not isinstance(command, str): continue
             lower = command.lower(); label = next((name for token, name in labels if token in lower), None)
             if not label: continue
-            code = item.get("exitCode")
+            # The stored item may contain the final result of a command that
+            # was still running at the selected replay time.
+            code = item.get("exitCode") if completed_at_ms is not None and completed_at_ms <= cutoff_ms else None
             events.append({"session": f"session-{index + 1}", "at": datetime.fromtimestamp(at_ms/1000, timezone.utc).isoformat().replace("+00:00", "Z"), "operation": label, "result": "passed" if code == 0 else "failed" if isinstance(code, int) else "unconfirmed"})
     unique = {(e["session"], e["at"], e["operation"]): e for e in events}
     return sorted(unique.values(), key=lambda e: e["at"])[-6:]
