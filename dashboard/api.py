@@ -276,7 +276,7 @@ def _historical_context(cutoff):
     root = Path(STATE)
     try:
         with (root / "coordinator.json").open() as handle: state = json.load(handle)
-    except (OSError, ValueError): return {"queue": None, "holds": [], "checks": None, "capacity": None}
+    except (OSError, ValueError): return {"queue": None, "holds": None, "checks": None, "capacity": None, "release": None}
     queue_at = parse(state.get("last_queue_poll_at"))
     queue = None
     unclaimed = state.get("queue", {}).get("dashboard", {}).get("unclaimed")
@@ -300,8 +300,21 @@ def _historical_context(cutoff):
     lower = cutoff - timedelta(hours=2)
     checks = {}
     usage_samples = {}
+    def add_usage_sample(value):
+        checked = parse(value.get("checked_at")) if isinstance(value, dict) else None
+        primary = value.get("primary") if isinstance(value, dict) else None
+        if not checked or checked > cutoff or not isinstance(primary, dict): return
+        if value.get("source") != "native app-server account/rateLimits/read" or primary.get("window_minutes") != 10080 or not isinstance(primary.get("used_percent"), (int, float)): return
+        reset = primary.get("resets_at")
+        try: reset_at = datetime.fromtimestamp(reset, timezone.utc).isoformat().replace("+00:00", "Z") if isinstance(reset, (int, float)) else None
+        except (OverflowError, OSError, ValueError): reset_at = None
+        usage_samples[checked.isoformat()] = {"observed_at": checked.isoformat().replace("+00:00", "Z"), "weekly_used_percent": primary["used_percent"], "weekly_window_minutes": 10080, "weekly_resets_at": reset_at, "five_hour_available": bool(value.get("secondary", {}).get("available")) if isinstance(value.get("secondary"), dict) else False, "five_hour_used_percent": value.get("secondary", {}).get("used_percent") if isinstance(value.get("secondary"), dict) else None}
+    rollback_approval = None
+    history_delivery = None
+    forward_authorization = None
     for number, source in sources:
         def walk(value):
+            nonlocal rollback_approval, history_delivery, forward_authorization
             if isinstance(value, dict):
                 verified = parse(value.get("verified_at"))
                 jobs = value.get("jobs")
@@ -312,24 +325,44 @@ def _historical_context(cutoff):
                         signature = (str(run), verified.isoformat(), str(job.get("name")))
                         if signature in checks and checks[signature]["issue"] != number: checks[signature]["issue"] = None
                         else: checks[signature] = {"at": verified.isoformat().replace("+00:00", "Z"), "issue": number, "result": "passed"}
-                checked = parse(value.get("checked_at"))
-                primary = value.get("primary")
-                if checked and checked <= cutoff and isinstance(primary, dict) and value.get("source") == "native app-server account/rateLimits/read":
-                    if primary.get("window_minutes") == 10080 and isinstance(primary.get("used_percent"), (int, float)):
-                        reset = primary.get("resets_at")
-                        try: reset_at = datetime.fromtimestamp(reset, timezone.utc).isoformat().replace("+00:00", "Z") if isinstance(reset, (int, float)) else None
-                        except (OverflowError, OSError, ValueError): reset_at = None
-                        usage_samples[checked.isoformat()] = {"observed_at": checked.isoformat().replace("+00:00", "Z"), "weekly_used_percent": primary["used_percent"], "weekly_window_minutes": 10080, "weekly_resets_at": reset_at, "five_hour_available": bool(value.get("secondary", {}).get("available")) if isinstance(value.get("secondary"), dict) else False, "five_hour_used_percent": value.get("secondary", {}).get("used_percent") if isinstance(value.get("secondary"), dict) else None}
+                add_usage_sample(value)
+                approval_at = parse(value.get("ended_at"))
+                if approval_at and approval_at <= cutoff and value.get("approved_rollback"):
+                    if rollback_approval is None or approval_at > rollback_approval:
+                        rollback_approval = approval_at
+                baseline_at = parse(value.get("at"))
+                if baseline_at and baseline_at <= cutoff and isinstance(value.get("history_delivered"), bool):
+                    if history_delivery is None or baseline_at > history_delivery["at"]:
+                        history_delivery = {"at": baseline_at, "delivered": value["history_delivered"]}
+                if baseline_at and baseline_at <= cutoff and isinstance(value.get("forward_deployment_authorized"), bool):
+                    if forward_authorization is None or baseline_at > forward_authorization["at"]:
+                        forward_authorization = {"at": baseline_at, "authorized": value["forward_deployment_authorized"]}
                 for child in value.values(): walk(child)
             elif isinstance(value, list):
                 for child in value: walk(child)
         walk(source)
+    # The event ledger is optional and read line-by-line. Only the native usage
+    # sample object is extracted; each request retains samples no later than its
+    # fixed replay cutoff and returns only the latest eligible observation.
+    for record_path in filter(None, os.getenv("HISTORICAL_ORCHESTRATION_RECORDS", "").split(os.pathsep)):
+        try:
+            with open(record_path) as handle:
+                for line in handle:
+                    try: event = json.loads(line)
+                    except (TypeError, ValueError): continue
+                    if isinstance(event, dict): add_usage_sample(event.get("capacity"))
+        except (OSError, ValueError): continue
     check_events = sorted(checks.values(), key=lambda event: event["at"])
     latest_usage = max(usage_samples.values(), key=lambda sample: sample["observed_at"]) if usage_samples else None
     if latest_usage:
         observed = parse(latest_usage["observed_at"])
         latest_usage["age_seconds"] = max(0, int((cutoff - observed).total_seconds()))
-    return {"queue": queue, "holds": holds,
+    release = {
+        "rollback_approval": {"status": "approved", "at": rollback_approval.isoformat().replace("+00:00", "Z")} if rollback_approval else {"status": "not_recorded_by_cutoff", "at": None},
+        "forward_release": ({"status": "authorized" if forward_authorization["authorized"] else "held", "observed_at": forward_authorization["at"].isoformat().replace("+00:00", "Z")} if forward_authorization else ({"status": "held", "observed_at": next((h["since"] for h in holds or [] if h["issue"] == 5), None)} if holds is not None and any(h["issue"] == 5 for h in holds) else ({"status": "no_release_hold_recorded", "observed_at": None} if holds is not None else None))),
+        "history_delivery": ({"status": "delivered" if history_delivery["delivered"] else "undelivered", "observed_at": history_delivery["at"].isoformat().replace("+00:00", "Z")} if history_delivery else {"status": "not_recorded_by_cutoff", "observed_at": None}),
+    }
+    return {"queue": queue, "holds": holds, "release": release,
             "checks": {"dashboard_tests_success": len(check_events), "window_start_utc": lower.isoformat().replace("+00:00", "Z"), "window_end_utc": cutoff.isoformat().replace("+00:00", "Z"), "events": check_events, "coverage": "deduplicated timestamped dashboard-tests successes from existing issue CI histories"},
             "capacity": {"weekly": latest_usage, "five_hour": None, "coverage": "weekly value uses latest native account sample at or before cutoff; five-hour utilization was not reported"}}
 
@@ -363,17 +396,27 @@ def health():
     return JSONResponse({"status": "ok" if healthy else "degraded", "database_present": Path(DB).is_file(), "local_age_seconds": local_age, "github_age_seconds": github_age, "error": refresh["error"], "at": now()}, status_code=200 if healthy else 503)
 
 @app.get("/api/historical/overview")
-def historical_overview(step: int = 0):
+def historical_overview(step: int = 0, at: Optional[str] = None):
     """Allowlisted, fixed-cutoff preview over selected source threads."""
     from datetime import datetime, timezone
     if os.getenv("HISTORICAL_PREVIEW") != "1": raise HTTPException(status_code=404, detail="Historical preview is disabled")
     cutoffs = ["2026-12-20T20:24:30Z", "2026-12-20T23:49:30Z", "2026-12-20T23:58:30Z", "2026-12-21T00:03:00Z"]
-    if step < 0 or step >= len(cutoffs): raise HTTPException(status_code=404, detail="Unknown checkpoint")
+    if at is None:
+        if step < 0 or step >= len(cutoffs): raise HTTPException(status_code=404, detail="Unknown checkpoint")
+        cutoff_text = cutoffs[step]
+    else:
+        try: requested_cutoff = datetime.fromisoformat(at.replace("Z", "+00:00"))
+        except (AttributeError, ValueError): raise HTTPException(status_code=404, detail="Unknown historical time")
+        lower_bound = datetime.fromisoformat("2026-12-20T20:00:00+00:00")
+        upper_bound = datetime.fromisoformat(cutoffs[-1].replace("Z", "+00:00"))
+        if requested_cutoff.tzinfo is None or requested_cutoff.utcoffset() != timezone.utc.utcoffset(requested_cutoff) or not lower_bound <= requested_cutoff <= upper_bound:
+            raise HTTPException(status_code=404, detail="Historical time is outside the approved replay range")
+        cutoff_text = requested_cutoff.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     codex_home = Path(os.getenv("CODEX_HOME", str(Path.home() / ".codex")))
     state_path = Path(os.getenv("CODEX_STATE_DB", str(codex_home / "state_5.sqlite")))
     history_path = Path(os.getenv("CODEX_HISTORY_DB", str(codex_home / "thread_history_1.sqlite")))
     if not state_path.is_file() or not history_path.is_file(): raise HTTPException(status_code=503, detail="Historical source unavailable")
-    cutoff = datetime.fromisoformat(cutoffs[step].replace("Z", "+00:00")); cutoff_ms=int(cutoff.timestamp()*1000); cutoff_s=int(cutoff.timestamp())
+    cutoff = datetime.fromisoformat(cutoff_text.replace("Z", "+00:00")); cutoff_ms=int(cutoff.timestamp()*1000); cutoff_s=int(cutoff.timestamp())
     threads = [value.strip() for value in os.getenv("HISTORICAL_THREAD_IDS", "").split(",") if value.strip()]
     if len(threads) != 4: raise HTTPException(status_code=503, detail="Historical source scope unavailable")
     try:
@@ -392,7 +435,7 @@ def historical_overview(step: int = 0):
                 role,issue=_historical_assignment(tid,cutoff)
                 role_label={"coordinator":"Coordinator","implementation":"Worker","independent_review":"Independent reviewer"}.get(role,"Interactive chat")
                 rows.append({"key":f"session-{i+1}","label":role_label,"issue":issue,"source":meta[3] or "Codex","status":"active at cutoff","last_event_utc":datetime.fromtimestamp(safe_item/1000,timezone.utc).isoformat().replace("+00:00","Z") if safe_item else None,"elapsed_seconds":elapsed,"turn_count":len(turns),"delegated":role=="implementation"})
-            return {"checkpoint":step,"cutoff_utc":cutoffs[step],"sessions":rows,"open_count":len(rows),"delegated_count":sum(r["delegated"] for r in rows),"activity":_historical_activity(history,threads,cutoff_ms),"context":_historical_context(cutoff),"source":"Codex SQLite and time-bounded orchestration records"}
+            return {"checkpoint":step if at is None else None,"cutoff_utc":cutoff_text,"sessions":rows,"open_count":len(rows),"delegated_count":sum(r["delegated"] for r in rows),"activity":_historical_activity(history,threads,cutoff_ms),"context":_historical_context(cutoff),"source":"Codex SQLite and time-bounded orchestration records"}
         finally: history.close(); state.close()
     except sqlite3.Error as exc: raise HTTPException(status_code=503,detail="Historical source unavailable") from exc
 

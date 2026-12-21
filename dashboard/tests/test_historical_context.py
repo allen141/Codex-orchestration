@@ -23,7 +23,7 @@ class HistoricalContextTests(unittest.TestCase):
     def _write(self, name, value):
         (self.root / name).write_text(json.dumps(value))
 
-    def test_ci_window_deduplicates_records_and_capacity_uses_last_pre_cutoff_sample(self):
+    def test_ci_window_deduplicates_records_and_capacity_uses_latest_native_pre_cutoff_sample(self):
         cutoff = api.datetime.fromisoformat("2026-12-20T20:24:30+00:00")
         ci = [{
             "verified_at": "2026-12-20T19:00:%02dZ" % second,
@@ -51,14 +51,25 @@ class HistoricalContextTests(unittest.TestCase):
             "verified_at": "2026-12-20T20:24:31Z", "head_sha": "future",
             "jobs": [{"name": "dashboard-tests", "status": "completed", "conclusion": "success"}],
         }], "usage_before": {**sample, "checked_at": "2026-12-20T20:24:31Z", "primary": {**sample["primary"], "used_percent": 99}}})
-
-        context = api._historical_context(cutoff)
+        def usage(at, percent):
+            return {"checked_at": at, "source": "native app-server account/rateLimits/read", "primary": {"used_percent": percent, "window_minutes": 10080, "resets_at": 1798346417}, "secondary": {"available": False, "remaining_percent": None}}
+        records = self.root / "orchestration.jsonl"
+        records.write_text("\n".join(json.dumps({"event_type": "coordinator_poll", "time": at, "capacity": usage(checked, percent)}) for at, checked, percent in [
+            ("2026-12-20T20:23:18Z", "2026-12-20T20:23:17Z", 14),
+            ("2026-12-20T20:24:38Z", "2026-12-20T20:24:38Z", 99),
+        ]) + "\n")
+        previous_records = os.environ.get("HISTORICAL_ORCHESTRATION_RECORDS")
+        os.environ["HISTORICAL_ORCHESTRATION_RECORDS"] = str(records)
+        try: context = api._historical_context(cutoff)
+        finally:
+            if previous_records is None: os.environ.pop("HISTORICAL_ORCHESTRATION_RECORDS", None)
+            else: os.environ["HISTORICAL_ORCHESTRATION_RECORDS"] = previous_records
         self.assertEqual(context["checks"]["dashboard_tests_success"], 6)
         self.assertEqual(len(context["checks"]["events"]), 6)
         self.assertIsNone(context["checks"]["events"][0]["issue"])
         self.assertEqual(context["capacity"]["weekly"]["weekly_used_percent"], 14)
-        self.assertEqual(context["capacity"]["weekly"]["observed_at"], "2026-12-20T20:14:35Z")
-        self.assertEqual(context["capacity"]["weekly"]["age_seconds"], 595)
+        self.assertEqual(context["capacity"]["weekly"]["observed_at"], "2026-12-20T20:23:17Z")
+        self.assertEqual(context["capacity"]["weekly"]["age_seconds"], 73)
         self.assertFalse(context["capacity"]["weekly"]["five_hour_available"])
         self.assertIsNone(context["capacity"]["five_hour"])
         self.assertEqual(context["queue"]["unclaimed"], 0)
@@ -72,6 +83,22 @@ class HistoricalContextTests(unittest.TestCase):
         self.assertIsNone(context["checks"])
         self.assertIsNone(context["capacity"])
         self.assertIsNone(context["queue"])
+        self.assertIsNone(context["holds"])
+        self.assertIsNone(context["release"])
+
+    def test_release_approval_forward_hold_and_history_delivery_are_distinct_and_cutoff_bounded(self):
+        self._write("coordinator.json", {"issue_records": {"allen141/Codex-orchestration#5": {"release_intervention": {"started_at": "2026-12-20T22:57:57Z"}}}})
+        self._write("codex_orchestration-5.json", {
+            "review_history": [{"ended_at": "2026-12-21T00:01:56Z", "approved_rollback": "approved"}],
+            "rollback_baseline": {"at": "2026-12-21T00:02:19Z", "forward_deployment_authorized": False, "history_delivered": False},
+        })
+        before = api._historical_context(api.datetime.fromisoformat("2026-12-20T23:58:30+00:00"))
+        self.assertEqual(before["release"]["rollback_approval"]["status"], "not_recorded_by_cutoff")
+        self.assertEqual(before["release"]["history_delivery"]["status"], "not_recorded_by_cutoff")
+        cutoff = api._historical_context(api.datetime.fromisoformat("2026-12-21T00:03:00+00:00"))
+        self.assertEqual(cutoff["release"]["rollback_approval"], {"status": "approved", "at": "2026-12-21T00:01:56Z"})
+        self.assertEqual(cutoff["release"]["forward_release"], {"status": "held", "observed_at": "2026-12-21T00:02:19Z"})
+        self.assertEqual(cutoff["release"]["history_delivery"], {"status": "undelivered", "observed_at": "2026-12-21T00:02:19Z"})
 
     def test_preview_requires_explicit_historical_mode_and_four_scoped_thread_ids(self):
         previous = {key: os.environ.get(key) for key in ("HISTORICAL_PREVIEW", "HISTORICAL_THREAD_IDS", "CODEX_STATE_DB", "CODEX_HISTORY_DB")}
@@ -94,6 +121,31 @@ class HistoricalContextTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as unscoped:
                 api.historical_overview(0)
             self.assertEqual(unscoped.exception.status_code, 503)
+        finally:
+            for key, value in previous.items():
+                if value is None: os.environ.pop(key, None)
+                else: os.environ[key] = value
+
+    def test_preview_accepts_bounded_unseen_utc_cutoff_without_fixed_checkpoint_number(self):
+        state_db = self.root / "state.sqlite"
+        history_db = self.root / "history.sqlite"
+        with sqlite3.connect(state_db) as db:
+            db.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, created_at_ms INTEGER, model TEXT, reasoning_effort TEXT, source TEXT)")
+        with sqlite3.connect(history_db) as db:
+            db.execute("CREATE TABLE thread_turns (thread_id TEXT, started_at INTEGER, completed_at INTEGER, status TEXT, rollout_ordinal INTEGER)")
+            db.execute("CREATE TABLE thread_items (thread_id TEXT, created_at_ms INTEGER, item_type TEXT, item_json TEXT)")
+        previous = {key: os.environ.get(key) for key in ("HISTORICAL_PREVIEW", "HISTORICAL_THREAD_IDS", "CODEX_STATE_DB", "CODEX_HISTORY_DB")}
+        try:
+            os.environ["HISTORICAL_PREVIEW"] = "1"
+            os.environ["HISTORICAL_THREAD_IDS"] = "a,b,c,d"
+            os.environ["CODEX_STATE_DB"] = str(state_db)
+            os.environ["CODEX_HISTORY_DB"] = str(history_db)
+            payload = api.historical_overview(at="2026-12-20T21:19:00Z")
+            self.assertIsNone(payload["checkpoint"])
+            self.assertEqual(payload["cutoff_utc"], "2026-12-20T21:19:00Z")
+            with self.assertRaises(HTTPException) as outside:
+                api.historical_overview(at="2026-12-21T00:03:01Z")
+            self.assertEqual(outside.exception.status_code, 404)
         finally:
             for key, value in previous.items():
                 if value is None: os.environ.pop(key, None)
