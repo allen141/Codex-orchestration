@@ -15,23 +15,24 @@ return <><header className="app-header"><div className="app-brand"><span classNa
 </main>:<HistoryView/>}</>};
 function DirectApp({mode}){
  const [historical,setHistorical]=useState(mode==='historical'||new URLSearchParams(location.search).has('historical'));
- const [agents,setAgents]=useState(new URLSearchParams(location.search).get('view')==='agents');
- function navigate(replay,openAgents=false){
+ const [page,setPage]=useState(new URLSearchParams(location.search).get('view')||'overview');
+ const agents=page==='agents', historyView=page==='history';
+ function navigate(replay,nextPage="overview"){
   const url=new URL(location.href);
   if(replay)url.searchParams.set('historical','1');else url.searchParams.delete('historical');
-  if(openAgents)url.searchParams.set('view','agents');else url.searchParams.delete('view');
+  if(nextPage!=='overview')url.searchParams.set('view',nextPage);else url.searchParams.delete('view');
   history.replaceState(null,'',url);
   setHistorical(replay);
-  setAgents(openAgents);
+  setPage(nextPage);
   window.scrollTo(0,0);
  }
  return <><header className={mode==='live'?'app-header direct-live-nav':'app-header'}><div className="app-brand"><span className="brand-mark" aria-hidden="true">C</span><span>Orchestrator</span></div><nav aria-label="Dashboard views">
- <button type="button" aria-pressed={!agents&&(mode==='historical'||!historical)} onClick={()=>navigate(mode==='historical')}>Overview</button>
- {mode==='live'&&<button type="button" aria-pressed={!agents&&historical} onClick={()=>navigate(true)}>Historical preview</button>}
+ <button type="button" aria-pressed={!agents&&!historyView&&(mode==='historical'||!historical)} onClick={()=>navigate(mode==='historical')}>Overview</button>
+ {mode==='live'&&<button type="button" aria-pressed={!agents&&!historyView&&historical} onClick={()=>navigate(true)}>Historical preview</button>}
  <button type="button" disabled>Projects</button>
- <button type="button" aria-pressed={agents} onClick={()=>navigate(historical,true)}>Agents</button>
- <button type="button" disabled>History</button><button type="button" disabled>Capacity</button>
- </nav></header><HistoricalPreview live={!historical&&mode==='live'} agents={agents} navigateAgents={()=>navigate(historical,true)} returnOverview={()=>navigate(historical)}/></>
+ <button type="button" aria-pressed={agents} onClick={()=>navigate(historical,"agents")}>Agents</button>
+ <button type="button" aria-pressed={historyView} onClick={()=>navigate(historical,"history")}>History</button><button type="button" disabled>Capacity</button>
+ </nav></header><HistoricalPreview live={!historical&&mode==='live'} agents={agents} historyView={historyView} navigateAgents={()=>navigate(historical,"agents")} returnOverview={()=>navigate(historical)}/></>
 }
 const root=createRoot(document.getElementById('root'));
 fetch('/api/view-mode').then(r=>{if(!r.ok)throw Error();return r.json()})

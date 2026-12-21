@@ -2,6 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {observeLive} from './live-refresh.js';
 import {replayView} from './historical-selection.js';
 import {historicalWorkerSummary} from './format.js';
+import DirectHistory from "./DirectHistory.jsx";
 import AgentsView from './AgentsView.jsx';
 
 const checkpoints=[
@@ -33,7 +34,7 @@ function updateParam(name,value){
  history.replaceState(null,'',url);
 }
 
-export default function HistoricalPreview({live=false,agents=false,navigateAgents,returnOverview}){
+export default function HistoricalPreview({live=false,agents=false,historyView=false,navigateAgents,returnOverview}){
  const [selection,setSelection]=useState(initialReplay);
  const [liveResult,setLiveResult]=useState(null);
  const [liveAgents,setLiveAgents]=useState(null);
@@ -48,7 +49,7 @@ export default function HistoricalPreview({live=false,agents=false,navigateAgent
  const data=live?currentLive?.data:replay.data;
  const error=live?currentLive?.error:replay.error;
  useEffect(()=>{
-  if(!live)return;
+  if(!live||historyView)return;
   const setCurrent=agents?setLiveAgents:setLiveResult;
   setCurrent(previous=>previous?.data?{data:previous.data,error:'Refreshing · last observation is stale.'}:null);
   refresh.current=observeLive({document,window,fetch:window.fetch.bind(window),
@@ -56,14 +57,14 @@ export default function HistoricalPreview({live=false,agents=false,navigateAgent
    onData:data=>setCurrent({data,error:''}),
    onError:()=>setCurrent(previous=>({data:previous?.data,error:previous?.data?'Live sources unavailable. Last successful observation is stale.':'Live sources unavailable. No observation yet.'}))});
   return()=>{refresh.current.close();refresh.current=null};
- },[live,agents]);
+ },[live,agents,historyView]);
  useEffect(()=>{
   if(live)return;
   updateParam('step','step' in selection?selection.step:null);
   updateParam('at','at' in selection?selection.at:null);
  },[live,selection]);
  useEffect(()=>{
-  if(live)return;
+  if(live||historyView)return;
   let stopped=false;
   const setCurrent=agents?setReplayAgents:setResult;
   fetch(agents?`/api/direct/agents?historical=true&${query}`:`/api/historical/overview?${query}`)
@@ -71,7 +72,7 @@ export default function HistoricalPreview({live=false,agents=false,navigateAgent
    .then(data=>{if(!stopped)setCurrent({selection,data})})
    .catch(()=>{if(!stopped)setCurrent({selection,error:'Historical source or cutoff unavailable. No session content is displayed.'})});
   return()=>{stopped=true};
- },[live,selection,query,agents]);
+ },[live,selection,query,agents,historyView]);
  const applyCustom=e=>{
   e.preventDefault();
   if(customInput.trim())setSelection({at:customInput.trim()});
@@ -83,14 +84,14 @@ export default function HistoricalPreview({live=false,agents=false,navigateAgent
  const latestActivity=data?.activity?.length?data.activity[data.activity.length-1]:null;
  return <main className={live?'overview-view historical-view live-view':'overview-view historical-view'}>
   <header>
-   <div><p className="eyebrow">{live?(agents?'PRIVATE LIVE AGENTS · READ ONLY':'PRIVATE LIVE OVERVIEW · READ ONLY'):'PRIVATE HISTORICAL PREVIEW · READ ONLY'}</p><h1>{agents?'Agents':'Overview'}</h1><p className="sub">{live?'Current Codex sessions · refresh every 10s while visible':'Fixed UTC replay · selected Codex sessions only'}</p></div>
+   <div><p className="eyebrow">{live?(historyView?'PRIVATE LIVE HISTORY · READ ONLY':agents?'PRIVATE LIVE AGENTS · READ ONLY':'PRIVATE LIVE OVERVIEW · READ ONLY'):'PRIVATE HISTORICAL PREVIEW · READ ONLY'}</p><h1>{historyView?'History':agents?'Agents':'Overview'}</h1><p className="sub">{live?(historyView?'Recorded delivery and release evidence':'Current Codex sessions · refresh every 10s while visible'):'Fixed UTC replay · selected Codex sessions only'}</p></div>
    <div className="historical-tools">
-    {live?<><span className="pill" data-state={error||data?.open_count===null||data?.coverage_incomplete?'stale':undefined} role="status">{error?(data?`Stale · ${cutoffLabel(data.cutoff_utc)}`:'Source unavailable'):data?`${(data.open_count===null||data.coverage_incomplete)?'Partial coverage ·':'Observed'} ${cutoffLabel(data.cutoff_utc)}`:'Loading source'}</span><button type="button" className="live-refresh" onClick={()=>refresh.current?.refresh()}>Refresh</button></>:<>
+    {live?(historyView?null:<><span className="pill" data-state={error||data?.open_count===null||data?.coverage_incomplete?'stale':undefined} role="status">{error?(data?`Stale · ${cutoffLabel(data.cutoff_utc)}`:'Source unavailable'):data?`${(data.open_count===null||data.coverage_incomplete)?'Partial coverage ·':'Observed'} ${cutoffLabel(data.cutoff_utc)}`:'Loading source'}</span><button type="button" className="live-refresh" onClick={()=>refresh.current?.refresh()}>Refresh</button></>):<>
     <span className="pill">No live refresh</span>
     <label className="checkpoint-select"><span className="sr-only">Historical checkpoint</span>
      <select value={value} onChange={e=>setSelection({step:Number(e.target.value)})}>
       {checkpoints.map(([time,label],i)=><option key={time} value={i}>{time} UTC · {label.replace(' checkpoint','')}</option>)}
-      {customLabel&&<option value="custom">{customLabel}</option>}
+      {customLabel&&<option value="custom">{historyView?"Custom UTC cutoff":customLabel}</option>}
      </select>
     </label>
     <details className="historical-custom-cutoff">
@@ -102,7 +103,7 @@ export default function HistoricalPreview({live=false,agents=false,navigateAgent
     </details></>}
    </div>
   </header>
-  {agents?<AgentsView data={data} error={error} selected={selectedSession} onSelect={chooseSession} onReturn={returnOverview} live={live}/>:<>
+  {historyView?<DirectHistory live={live} query={query} onReturn={returnOverview}/>:agents?<AgentsView data={data} error={error} selected={selectedSession} onSelect={chooseSession} onReturn={returnOverview} live={live}/>:<>
   {!data&&!error&&<p role="status" className="context">{live?'Loading live Overview…':'Loading historical checkpoint…'}</p>}
   <section className="historical-summary"><article><small>Active sessions</small><strong>{data?.open_count??'—'}</strong><span className="metric-note">{live&&error?(data?'Last observation · stale':'Source unavailable'):data?historicalWorkerSummary(data):error?'Source unavailable':'Loading source'}</span></article><article><small>Unclaimed · snapshot</small><strong>{data?.context?.queue?.unclaimed??(live?'—':'Unavailable')}</strong>{live&&<span className="metric-note">{data?.context?.queue?duration(data.context.queue.age_seconds)+' old':'Unavailable'}</span>}</article><article><small>Recorded checks · 2h</small><strong>{data?.context?.checks?.dashboard_tests_success??(live?'—':'Unavailable')}</strong>{live&&!data?.context?.checks&&<span className="metric-note">Unavailable</span>}</article><article><small>Held issues</small><strong>{holds==null?(live?'—':'Unavailable'):holds.length}</strong>{live&&holds==null&&<span className="metric-note">Unavailable</span>}</article></section>
   {data&&(!error||live)&&<section className="mobile-brief" aria-label={live?'Live at a glance':'Checkpoint at a glance'}><h2>{live?'Live at a glance':'Checkpoint at a glance'} · {cutoffLabel(data.cutoff_utc)}</h2><div className="mobile-brief-grid"><div className="brief-sessions"><strong>Scoped sessions</strong>{data.sessions.length?data.sessions.map(s=><div className="brief-session" key={s.key}><span>{s.label}{s.issue?` · #${s.issue}`:''}</span><small>{live&&error?`Stale · ${s.status}`:s.status}</small></div>):<span>{live?(data.open_count===null?'Session rows unavailable':'No active sessions'):'No selected sessions'}</span>}</div><dl className="brief-facts"><div><dt>Latest operation</dt><dd>{latestActivity?`${latestActivity.operation} · ${stamp(latestActivity.at)}`:'None recorded'}</dd></div><div><dt>Queue snapshot</dt><dd>{data.context?.queue?.observed_at?`${stamp(data.context.queue.observed_at)} · ${duration(data.context.queue.age_seconds)} old`:'Unavailable'}</dd></div><div><dt>Active holds</dt><dd>{holdLabel(holds)}</dd></div><div><dt>Forward release</dt><dd>{releaseLabel(data.context?.release?.forward_release)}</dd></div><div><dt>Rollback approval</dt><dd>{approvalLabel(data.context?.release?.rollback_approval)}</dd></div><div><dt>History delivery</dt><dd>{deliveryLabel(data.context?.release?.history_delivery)}</dd></div><div><dt>Weekly usage</dt><dd>{weekly?.weekly_used_percent!=null?`${weekly.weekly_used_percent}% · ${stamp(weekly.observed_at)} · ${duration(weekly.age_seconds)} old`:'Unavailable'}</dd></div><div><dt>Five-hour usage</dt><dd>{data.context?.capacity?.five_hour?.used_percent!=null?`${data.context.capacity.five_hour.used_percent}% used`:'Unavailable · not reported'}</dd></div></dl></div></section>}
