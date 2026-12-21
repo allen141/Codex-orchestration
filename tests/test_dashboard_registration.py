@@ -101,6 +101,14 @@ class DashboardRegistration(unittest.TestCase):
         self.assertEqual([p["repository"] for p in REGISTRY["projects"] if p["dispatch_enabled"]], [REPOSITORY])
         self.assertEqual(REGISTRY["phase_one"]["status"], "superseded")
 
+    def test_owner_access_blocks_release_without_stalling_development(self):
+        queue = REGISTRY["dashboard_release"]["issues"]
+        verified = {30, 31, 32}
+        for issue in range(34, 38):
+            self.assertTrue(set(queue[str(issue)]["depends_on"]) <= verified)
+            verified.add(issue)
+        self.assertEqual(set(queue["38"]["depends_on"]) - verified, {33})
+
     def test_review_repair_schedule(self):
         policy = REGISTRY["review_repairs"]
         self.assertEqual(policy["target_routine_passes"], 1)
