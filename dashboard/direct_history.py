@@ -440,17 +440,19 @@ def history(state_root, artifact_root, start, cutoff, historical=False, historic
         try:
             claim = read_json(path)
             issue = int(match.group(1))
+            if claim.get("repository") != REPO or claim.get("issue") != issue or not number(claim.get("revision")):
+                incomplete = True
+                continue
             events.extend(claim_events(claim, issue, cutoff, artifacts, historical, session_keys, native_lookup))
-            if claim.get("repository") == REPO and claim.get("issue") == issue:
-                older = {}
-                for field in ("worker_history", "implementation_history", "prior_candidates", "review_history", "prior_review_assignments"):
-                    for record in records_at(claim, field):
-                        revision = number(record.get("revision"))
-                        if revision and revision != claim.get("revision") and identity(record, issue, revision):
-                            prior = older.setdefault(revision, {"repository": REPO, "issue": issue, "revision": revision})
-                            prior.setdefault(field, []).append(record)
-                for prior in older.values():
-                    events.extend(claim_events(prior, issue, cutoff, artifacts, historical, session_keys, native_lookup))
+            older = {}
+            for field in ("worker_history", "implementation_history", "prior_candidates", "review_history", "prior_review_assignments"):
+                for record in records_at(claim, field):
+                    revision = number(record.get("revision"))
+                    if revision and revision != claim.get("revision") and identity(record, issue, revision):
+                        prior = older.setdefault(revision, {"repository": REPO, "issue": issue, "revision": revision})
+                        prior.setdefault(field, []).append(record)
+            for prior in older.values():
+                events.extend(claim_events(prior, issue, cutoff, artifacts, historical, session_keys, native_lookup))
             read_count += 1
         except (OSError, ValueError, TypeError, AttributeError, OverflowError):
             incomplete = True

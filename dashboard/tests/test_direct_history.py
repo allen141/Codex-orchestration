@@ -174,6 +174,10 @@ class DirectHistoryTests(unittest.TestCase):
         missing = history.history(self.root, self.root, cutoff-timedelta(days=1), cutoff, historical=True)
         self.assertFalse(missing["source_available"])
         self.assertTrue(missing["coverage_incomplete"])
+        (self.root / "codex_orchestration-5.json").write_text('{"unsupported":true}')
+        invalid = history.history(self.root, self.root, cutoff-timedelta(days=1), cutoff)
+        self.assertFalse(invalid["source_available"])
+        self.assertTrue(invalid["coverage_incomplete"])
 
     def test_api_preview_precedence(self):
         self.snapshot()
