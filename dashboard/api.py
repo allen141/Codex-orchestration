@@ -233,9 +233,18 @@ app = FastAPI(title="Codex read-only dashboard", lifespan=lifespan)
 def _historical_assignment(thread_id, cutoff):
     """Return only time-bounded role/issue links for an allowlisted thread."""
     root = Path(STATE)
-    best = None
+    latest = None
+    assignments = set()
+
+    def record(observed, role, issue):
+        nonlocal latest
+        if latest is None or observed > latest:
+            latest = observed
+            assignments.clear()
+        if observed == latest:
+            assignments.add((role, issue if isinstance(issue, int) else None))
+
     def walk(value):
-        nonlocal best
         if isinstance(value, dict):
             observed = None
             for key in ("started_at", "requested_at", "at"):
@@ -243,19 +252,16 @@ def _historical_assignment(thread_id, cutoff):
                 if isinstance(candidate, str):
                     try: observed = datetime.fromisoformat(candidate.replace("Z", "+00:00")); break
                     except ValueError: pass
-            if observed and observed <= cutoff:
+            if observed and observed.tzinfo is not None and observed <= cutoff:
                 role = value.get("role")
                 issue = value.get("issue")
                 linked = value.get("thread_id") == thread_id or value.get("worker_session_id") == thread_id
                 if linked and role:
-                    candidate = (observed, str(role), issue if isinstance(issue, int) else None)
-                    if best is None or candidate[0] >= best[0]: best = candidate
+                    record(observed, str(role), issue)
                 if value.get("reviewer_session_id") == thread_id:
-                    candidate = (observed, "independent_review", issue if isinstance(issue, int) else None)
-                    if best is None or candidate[0] >= best[0]: best = candidate
+                    record(observed, "independent_review", issue)
                 if value.get("coordinator_session_id") == thread_id:
-                    candidate = (observed, "coordinator", None)
-                    if best is None or candidate[0] >= best[0]: best = candidate
+                    record(observed, "coordinator", None)
             for child in value.values(): walk(child)
         elif isinstance(value, list):
             for child in value: walk(child)
@@ -265,8 +271,12 @@ def _historical_assignment(thread_id, cutoff):
                 with file.open() as handle: walk(json.load(handle))
             except (OSError, ValueError): continue
     except OSError: return None, None
-    if not best: return None, None
-    return best[1], best[2]
+    # Equally recent contradictory roles cannot establish a classification.
+    # Agreement on a role can still leave the associated issue unresolved.
+    roles = {role for role, _ in assignments}
+    if len(roles) != 1: return None, None
+    issues = {issue for _, issue in assignments if issue is not None}
+    return next(iter(roles)), next(iter(issues)) if len(issues) == 1 else None
 
 def _historical_context(cutoff):
     """Read bounded, time-stamped queue, hold, CI and capacity records."""
@@ -435,9 +445,18 @@ def historical_overview(step: int = 0, at: Optional[str] = None):
                 safe_item=history.execute("SELECT max(created_at_ms) FROM thread_items WHERE thread_id=? AND created_at_ms<=? AND item_type IN ('userMessage','agentMessage','commandExecution','mcpToolCall')",(tid,cutoff_ms)).fetchone()[0]
                 elapsed=max(0,(cutoff_s-last[0]) if opened else ((last[1] or last[0])-last[0]))
                 role,issue=_historical_assignment(tid,cutoff)
-                role_label={"coordinator":"Coordinator","implementation":"Worker","independent_review":"Independent reviewer"}.get(role,"Interactive chat")
-                rows.append({"key":f"session-{i+1}","label":role_label,"issue":issue,"source":meta[3] or "Codex","status":"active at cutoff","last_event_utc":datetime.fromtimestamp(safe_item/1000,timezone.utc).isoformat().replace("+00:00","Z") if safe_item else None,"elapsed_seconds":elapsed,"turn_count":len(turns),"delegated":role=="implementation"})
-            return {"checkpoint":step if at is None else None,"cutoff_utc":cutoff_text,"sessions":rows,"open_count":len(rows),"delegated_count":sum(r["delegated"] for r in rows),"activity":_historical_activity(history,threads,cutoff_ms),"context":_historical_context(cutoff),"source":"Codex SQLite and time-bounded orchestration records"}
+                role_label = {
+                    "coordinator": "Coordinator",
+                    "implementation": "Worker",
+                    "independent_review": "Independent reviewer",
+                    "interactive": "Interactive chat",
+                }.get(role)
+                delegated = role == "implementation" if role_label is not None else None
+                rows.append({"key":f"session-{i+1}","label":role_label or "Role unavailable","issue":issue,"source":meta[3] or "Codex","status":"active at cutoff","last_event_utc":datetime.fromtimestamp(safe_item/1000,timezone.utc).isoformat().replace("+00:00","Z") if safe_item else None,"elapsed_seconds":elapsed,"turn_count":len(turns),"delegated":delegated})
+            # A total is known only if every active session is classified.
+            # An empty active set still has a measured worker count of zero.
+            delegated_count = None if any(r["delegated"] is None for r in rows) else sum(r["delegated"] for r in rows)
+            return {"checkpoint":step if at is None else None,"cutoff_utc":cutoff_text,"sessions":rows,"open_count":len(rows),"delegated_count":delegated_count,"activity":_historical_activity(history,threads,cutoff_ms),"context":_historical_context(cutoff),"source":"Codex SQLite and time-bounded orchestration records"}
         finally: history.close(); state.close()
     except sqlite3.Error as exc: raise HTTPException(status_code=503,detail="Historical source unavailable") from exc
 

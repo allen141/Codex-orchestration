@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi import HTTPException
 import api
@@ -85,6 +86,109 @@ class HistoricalContextTests(unittest.TestCase):
         self.assertIsNone(context["queue"])
         self.assertIsNone(context["holds"])
         self.assertIsNone(context["release"])
+
+    def test_assignment_coverage_controls_worker_count_without_changing_active_sessions(self):
+        state_db = self.root / "state.sqlite"
+        history_db = self.root / "history.sqlite"
+        threads = ["fixture-coordinator", "fixture-worker", "fixture-chat", "fixture-reviewer"]
+        start = int(api.datetime.fromisoformat("2026-12-20T20:05:00+00:00").timestamp())
+        end = int(api.datetime.fromisoformat("2026-12-20T20:30:00+00:00").timestamp())
+        with sqlite3.connect(state_db) as db:
+            db.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, created_at_ms INTEGER, model TEXT, reasoning_effort TEXT, source TEXT)")
+            db.executemany("INSERT INTO threads VALUES (?, ?, NULL, NULL, 'Codex')",
+                           [(thread, start * 1000) for thread in threads])
+        with sqlite3.connect(history_db) as db:
+            db.execute("CREATE TABLE thread_turns (thread_id TEXT, started_at INTEGER, completed_at INTEGER, status TEXT, rollout_ordinal INTEGER)")
+            db.execute("CREATE TABLE thread_items (thread_id TEXT, created_at_ms INTEGER, completed_at_ms INTEGER, item_type TEXT, item_json TEXT)")
+            db.executemany("INSERT INTO thread_turns VALUES (?, ?, ?, 'completed', 1)",
+                           [(thread, start, end) for thread in threads])
+        coordinator = {"thread_id": threads[0], "role": "coordinator", "at": "2026-12-20T20:05:00Z"}
+        worker = {"thread_id": threads[1], "role": "implementation", "issue": 5, "at": "2026-12-20T20:06:00Z"}
+        chat = {"thread_id": threads[2], "role": "interactive", "at": "2026-12-20T20:07:00Z"}
+        reviewer = {"thread_id": threads[3], "role": "independent_review", "issue": 5, "at": "2026-12-20T20:08:00Z"}
+        future = {"thread_id": threads[2], "role": "implementation", "at": "2026-12-20T20:25:00Z"}
+        coordinator_file = self.root / "coordinator.json"
+        issue_file = self.root / "codex_orchestration-5.json"
+
+        with patch.dict(os.environ, {
+            "HISTORICAL_PREVIEW": "1", "HISTORICAL_THREAD_IDS": ",".join(threads),
+            "CODEX_STATE_DB": str(state_db), "CODEX_HISTORY_DB": str(history_db),
+        }):
+            def check(roles, delegated, count, **cutoff):
+                payload = api.historical_overview(**cutoff)
+                self.assertEqual(payload["open_count"], len(roles))
+                self.assertEqual([row["label"] for row in payload["sessions"]], roles)
+                self.assertEqual([row["delegated"] for row in payload["sessions"]], delegated)
+                self.assertEqual(payload["delegated_count"], count)
+                for thread in threads:
+                    self.assertNotIn(thread, json.dumps(payload))
+                return payload
+
+            known_roles = ["Coordinator", "Worker", "Interactive chat", "Independent reviewer"]
+            known_delegated = [False, True, False, False]
+            self._write("coordinator.json", {"assignments": [coordinator, chat, future]})
+            self._write("codex_orchestration-5.json", {"assignments": [worker, reviewer]})
+            known = check(known_roles, known_delegated, 1)
+            self.assertEqual(known["sessions"][1]["issue"], 5)
+            # A later recorded assignment must not change an earlier replay.
+            check(known_roles[:2] + ["Worker", known_roles[3]], [False, True, True, False], 2,
+                  at="2026-12-20T20:25:00Z")
+            issue_file.unlink()
+            check(["Coordinator", "Role unavailable", "Interactive chat", "Role unavailable"],
+                  [False, None, False, None], None)
+            coordinator_file.unlink()
+            check(["Role unavailable"] * 4, [None] * 4, None)
+            check([], [], 0, at="2026-12-20T20:30:00Z")
+            # A readable file with no qualifying role still leaves it unknown.
+            self._write("coordinator.json", {"assignments": [coordinator, future,
+                {"thread_id": threads[2], "role": "unrecognized fixture role", "at": "2026-12-20T20:10:00Z"}]})
+            self._write("codex_orchestration-5.json", {"assignments": [worker, reviewer]})
+            check(["Coordinator", "Worker", "Role unavailable", "Independent reviewer"],
+                  [False, True, None, False], None)
+            self._write("coordinator.json", {"assignments": [coordinator, chat, future]})
+            self.assertEqual(check(known_roles, known_delegated, 1), known)
+
+            # Equally recent role observations are unordered across files.
+            conflict = {**worker, "role": "interactive", "at": "2026-12-20T21:06:00+01:00"}
+            unknown_roles = ["Coordinator", "Role unavailable", "Interactive chat", "Independent reviewer"]
+            unknown_delegated = [False, None, False, False]
+            for first, second in ((worker, conflict), (conflict, worker)):
+                with self.subTest(first=first["role"], second=second["role"]):
+                    self._write("coordinator.json", {"assignments": [coordinator, chat, second, second]})
+                    self._write("codex_orchestration-5.json", {"assignments": [first, reviewer]})
+                    ambiguous = check(unknown_roles, unknown_delegated, None)
+                    self.assertIsNone(ambiguous["sessions"][1]["issue"])
+                    # A later unambiguous observation resolves a prior conflict.
+                    later = {**worker, "at": "2026-12-20T20:25:00Z"}
+                    self._write("coordinator.json", {"assignments": [later, coordinator, chat, second]})
+                    check(unknown_roles, unknown_delegated, None)
+                    check(known_roles, known_delegated, 1, at="2026-12-20T20:25:00Z")
+
+            # Agreeing duplicates preserve the known assignment. A future
+            # contradiction is invisible until the instant it is observed.
+            later = {**worker, "at": "2026-12-20T20:25:00Z"}
+            later_conflict = {**later, "role": "interactive"}
+            self._write("coordinator.json", {"assignments": [coordinator, chat, worker, later_conflict]})
+            self._write("codex_orchestration-5.json", {"assignments": [worker, reviewer, later]})
+            check(known_roles, known_delegated, 1)
+            check(unknown_roles, unknown_delegated, None, at="2026-12-20T20:25:00Z")
+            # A role link can also conflict with another link in the same record.
+            self._write("coordinator.json", {"assignments": [coordinator, chat]})
+            self._write("codex_orchestration-5.json", {
+                "assignments": [{**worker, "reviewer_session_id": threads[1]}, reviewer]})
+            check(unknown_roles, unknown_delegated, None)
+
+            # Agreeing roles with distinct explicit issues keep the role known
+            # while withholding the disputed issue.
+            self._write("coordinator.json", {"assignments": [coordinator, chat, {**worker, "issue": 6}]})
+            self._write("codex_orchestration-5.json", {"assignments": [worker, reviewer]})
+            self.assertIsNone(check(known_roles, known_delegated, 1)["sessions"][1]["issue"])
+            self._write("coordinator.json", {"assignments": [coordinator, chat, future]})
+            self.assertEqual(check(known_roles, known_delegated, 1), known)
+            # A fully classified active set may also have genuinely zero workers.
+            self._write("codex_orchestration-5.json", {"assignments": [{**worker, "role": "interactive"}, reviewer]})
+            check(["Coordinator", "Interactive chat", "Interactive chat", "Independent reviewer"],
+                  [False] * 4, 0)
 
     def test_release_approval_forward_hold_and_history_delivery_are_distinct_and_cutoff_bounded(self):
         self._write("coordinator.json", {"issue_records": {"allen141/Codex-orchestration#5": {"release_intervention": {"started_at": "2026-12-20T22:57:57Z"}}}})
