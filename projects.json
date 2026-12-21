@@ -113,6 +113,12 @@
     "max_workers": 2,
     "max_attempts": 3,
     "reserve_percent": 30,
+    "worker_model_trial": {
+      "default_implementation": "implementation",
+      "review": "independent_review",
+      "speed": "standard",
+      "apply_on": ["dispatch", "resume"]
+    },
     "paid_fallback": false,
     "administrative_recovery": {
       "eligible": ["review_turn_context_unconfirmed", "required_plan_unavailable", "worker_ownership_conflict", "historical_sources_unavailable"],
@@ -174,6 +180,10 @@
       "model": "gpt-6.3-astra",
       "reasoning_effort": "high"
     },
+    "implementation": {
+      "model": "gpt-6.2-sol",
+      "reasoning_effort": "high"
+    },
     "mechanical_implementation": {
       "model": "gpt-6-luna",
       "reasoning_effort": "medium"
@@ -183,23 +193,23 @@
       "reasoning_effort": "high"
     },
     "bounded_implementation": {
-      "model": "gpt-6-luna",
-      "reasoning_effort": "xhigh"
+      "model": "gpt-6.2-sol",
+      "reasoning_effort": "high"
     },
     "visual_implementation": {
-      "model": "gpt-6.1-terra",
+      "model": "gpt-6.2-sol",
       "reasoning_effort": "high"
     },
     "detailed_visual_implementation": {
-      "model": "gpt-6.1-terra",
-      "reasoning_effort": "xhigh"
+      "model": "gpt-6.2-sol",
+      "reasoning_effort": "high"
     },
     "complex_implementation": {
       "model": "gpt-6.2-sol",
       "reasoning_effort": "high"
     },
     "independent_review": {
-      "model": "gpt-6-luna",
+      "model": "gpt-6.2-sol",
       "reasoning_effort": "high"
     },
     "difficult_debugging": {

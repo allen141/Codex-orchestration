@@ -24,7 +24,7 @@ One coordinator allocates capacity across projects. Each project owns its reposi
 | R12 | Developer ownership | Before implementation the worker verifies the toolchain and test inputs. Before review it supplies a checklist linking each criterion to evidence on the candidate commit, including browser evidence for UI work. |
 | R13 | Review continuity | An independent reviewer returns consolidated findings and rechecks each new head. The coordinator records reviewer changes, repair passes and reasons for extra rounds. |
 | R14 | Milestone supervision | The coordinator handles verified candidates, blockers and integration. Internal worker edits and test retries require no coordinator handoff. |
-| R15 | Efficient implementation | Each initial or resumed implementation, debugging and repair turn records an allowed Luna, Terra or Sol selection, effort and rationale. Compare attributable usage across the whole verified delivery, including review and repairs. |
+| R15 | Efficient implementation | Record the selected registry profile, effort, speed and rationale for each initial or resumed implementation, debugging, repair and independent review turn. Compare attributable usage across the whole verified delivery, including review and repairs. |
 
 ## Proposed operating defaults
 
@@ -45,7 +45,7 @@ One coordinator allocates capacity across projects. Each project owns its reposi
 8. Start a UI assignment without npm. Verify setup recovers in an isolated environment or records a blocker. Require desktop and mobile evidence before visual sign-off.
 9. Run two independent assignments within capacity. Simulate overlapping changes or insufficient reserve and verify the second assignment waits. Serialize integration and revalidate any changed head.
 10. Return multiple review findings together. Verify one developer turn addresses the batch, the same independent reviewer checks the new commit and the report distinguishes repair from integration-only review.
-11. Assign a routine change, a visual comparison and a complex migration. Verify Luna High, Terra High and Sol High respectively. Resume a bounded repair requiring deeper reasoning on Luna or Terra Extra High. Verify a missing tool triggers environment recovery without a model upgrade, and a resumed legacy Astra implementer switches to an allowed model before work continues.
+11. During the trial verify Sol High for routine implementation, visual work, complex changes, resumed repairs and independent review. Verify Luna for a simple task. Check standard speed on fresh and resumed threads, including a reviewer previously on Luna. Recover missing tools without changing models.
 
 ## Evaluation rule
 

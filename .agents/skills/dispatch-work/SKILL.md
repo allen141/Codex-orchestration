@@ -72,7 +72,7 @@ Use one implementer by default. Workers send a checkpoint only at candidate, blo
 
 ## Phase 1 release
 
-Filter the ready queue by the exact phase_one repository, issue, approved revision and active release before any selection or retry. The narrow scope takes precedence over instructions to continue unrelated work. Start one Luna High owner. End the turn on handoff. Keep one independent reviewer and pause on unresolved significant findings after one consolidated correction. Use the approved session replay and actual historical sources, with no collector. Preserve the stop for developer review even after passing checks.
+Filter the ready queue by the exact phase_one repository, issue, approved revision and active release before any selection or retry. The narrow scope takes precedence over instructions to continue unrelated work. Use one Sol High implementation owner at standard speed during the trial. End the turn on handoff. Keep one independent reviewer and pause on unresolved significant findings after one consolidated correction. Use the approved session replay and actual historical sources, with no collector. Preserve the stop for developer review even after passing checks.
 
 For a remote App daemon where the project list is empty, verify the registered host, repository root, default branch SHA and existing App worktree mapping. Use the same App server thread/start and turn/start in a distinct git worktree from verified main. Record the configured project ID separately from any returned App project ID. Check model, effort, title, cwd, turn ID and thread visibility. Stop on mismatched identity or uncertain ownership.
 
@@ -80,16 +80,17 @@ For a remote App daemon where the project list is empty, verify the registered h
 
 Count active implementation, repair and review workers against both caps. Start with one. Admit a second only after reconciling claims, checking both usage windows can preserve the reserve for both jobs, and documenting independent scope, files, dependencies and worktrees. Queue overlapping changes. Prioritize finishing active deliveries when slots compete. Serialize integration per project.
 
-## Implementation model selection
+## Worker model trial
 
-Limit all implementation, debugging and repair turns to the configured Luna, Terra and Sol models on standard service. Verify model and effort availability before each turn, including resumed threads. If the previous model is outside the allowed set, explicitly switch before resuming. If no suitable allowed selection can be confirmed, report the blocker.
+Use defaults.worker_model_trial and models in projects.json for each new or resumed assignment. Let active turns finish. Apply these defaults to the next turn even when the checkout, handoff or existing thread names a previous model.
 
-- Default to models.simple_implementation (Luna High) for well-specified changes, tests and routine fixes. Use models.mechanical_implementation (Luna Medium) for mechanical edits with deterministic checks.
-- Use models.visual_implementation (Terra High) when screenshot comparison, layout or browser interaction dominates.
-- For bounded problems requiring deeper reasoning prefer models.bounded_implementation (Luna Extra High) or models.detailed_visual_implementation (Terra Extra High) for visual work. Use models.complex_implementation (Sol High) directly for complex state, concurrency, migrations or ambiguous cross-layer behavior. Reserve models.difficult_debugging (Sol Extra High) for difficult root-cause analysis.
-- Reassess at an existing handoff if a reproduced defect persists despite a targeted fix. Escalate only for a demonstrated reasoning gap. Missing tools, waiting and infrastructure failures do not justify escalation. Avoid extra turns solely to try every tier. Preserve ownership and retry counters.
+- Select models.implementation (Sol High) for ordinary development, tests, UI work and repairs. Bounded, visual and complex implementation profiles use the same settings. Keep tests and corrections with the assigned owner.
+- Select models.independent_review (Sol High) for every independent review and re-review, regardless of task size. Keep the reviewer independent and reuse their thread.
+- Keep isolated simple tasks with clear, deterministic outcomes on models.simple_implementation (Luna High) or models.mechanical_implementation (Luna Medium). Keep reporting on Luna Low. Reserve models.difficult_debugging (Sol Extra High) for separately justified difficult root-cause analysis. Recover tooling problems without model escalation.
 
-Record model, effort, rationale and available usage evidence per turn. Favor total subscription efficiency over speed.
+Check availability before launch. Pass the current model explicitly on thread start or resume and the model and effort on turn start. Use standard speed throughout. Clear any inherited Fast or priority selection. Verify effective settings against the new assignment, including the tier where exposed. Resolve mismatches before continuing. Never silently substitute a different profile or enable Fast. Preserve ownership, retry counts, capacity limits and historical turn metadata.
+
+Record model, effort, speed, rationale and available usage evidence at existing handoffs. Compare similar deliveries by elapsed time, first-review acceptance, repairs and attributable usage. Label mixed-model work separately. No extra dispatches or polling for benchmarking.
 
 ## Worker instructions
 

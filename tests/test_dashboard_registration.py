@@ -66,20 +66,25 @@ class DashboardRegistration(unittest.TestCase):
         self.assertGreaterEqual(defaults["reserve_percent"], 30)
         self.assertFalse(defaults["paid_fallback"])
 
-    def test_implementation_models(self):
+    def test_worker_model_trial(self):
+        trial = REGISTRY["defaults"]["worker_model_trial"]
+        self.assertEqual(trial["speed"], "standard")
+        self.assertEqual(trial["apply_on"], ["dispatch", "resume"])
+        self.assertEqual(trial["default_implementation"], "implementation")
+        self.assertEqual(trial["review"], "independent_review")
         models = REGISTRY["models"]
+        for role in (trial["default_implementation"], trial["review"], "bounded_implementation",
+                     "visual_implementation", "detailed_visual_implementation", "complex_implementation"):
+            with self.subTest(role=role):
+                self.assertEqual(models[role], dict(model="gpt-6.2-sol", reasoning_effort="high"))
         for role, model, effort in [
             ("mechanical_implementation", "gpt-6-luna", "medium"),
             ("simple_implementation", "gpt-6-luna", "high"),
-            ("bounded_implementation", "gpt-6-luna", "xhigh"),
-            ("visual_implementation", "gpt-6.1-terra", "high"),
-            ("detailed_visual_implementation", "gpt-6.1-terra", "xhigh"),
-            ("complex_implementation", "gpt-6.2-sol", "high"),
+            ("status_reporting", "gpt-6-luna", "low"),
             ("difficult_debugging", "gpt-6.2-sol", "xhigh"),
         ]:
             with self.subTest(role=role):
-                self.assertEqual(models[role]["model"], model)
-                self.assertEqual(models[role]["reasoning_effort"], effort)
+                self.assertEqual(models[role], dict(model=model, reasoning_effort=effort))
 
     def test_review_repair_schedule(self):
         policy = REGISTRY["review_repairs"]

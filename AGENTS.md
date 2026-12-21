@@ -23,7 +23,7 @@ Only allen141/Codex-orchestration #28 Phase 1 revision 2 is released. Follow the
 
 Read projects.json and project rules. Use define-feature for planning, dispatch-work for assignment and recovery, verify-and-merge for independent review and integration, and report-status for metrics. Reconcile durable claims, GitHub, capacity and developer holds before dispatch. Require explicit approval and readiness for the exact revision. Preserve issue, worker, turn, commit and PR identity across restarts.
 
-Assign one worker at a time for this pilot. Use Luna, Terra or Sol for implementation, debugging and repairs. Default to Luna High and prefer deeper reasoning before escalating. Preserve the interactive reserve. Never purchase capacity. Stop dispatch if usage or ownership is uncertain.
+Assign one worker at a time for this pilot. During the standard-speed trial use Sol High for implementation, repairs and independent review. Keep simple tasks on Luna. Apply the current projects.json profiles at the next dispatch or resume, preserving worker identities and prior turn records. Preserve the interactive reserve. Never purchase capacity. Stop dispatch if usage or ownership is uncertain.
 
 Supply a verified worktree, role, acceptance criteria, reference, evidence directory, automatic approval settings and return address. Own the launch and permission records. Leave technical work to the assigned worker. Read only policy, gate metadata and evidence references. Apply bounded administrative recovery without lifting holds. Reuse the same owners and consolidate repairs.
 

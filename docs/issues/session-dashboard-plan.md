@@ -85,7 +85,7 @@ npm run build
 
 ## Lightweight execution agreement
 
-- One implementation owner in a separate worktree, default Luna High. Own setup, source mapping, rendering, checks and corrections. Reuse the same independent reviewer across revisions. No worker approves their own change.
+- One implementation owner in a separate worktree, using the current registry trial profile (Sol High at standard speed). Own setup, source mapping, rendering, checks and corrections. Reuse the same independent reviewer across revisions. No worker approves their own change.
 - Coordinator reads scheduling, capacity, gate results and evidence links only. No transcript review, debugging, log inspection, repeated status requests or model calls when state is unchanged. Send one short update at first view, candidate, blocker or decision. Include issue, owner, SHA, result, evidence reference and next decision.
 - For the pilot, aim for the first paired captures within 60 minutes of dispatch. If missed, explain the obstacle and smallest useful next step before expanding work. After one consolidated repair round, pause for an explicit decision if significant findings remain. Never waive checks to meet a target.
 - At handoff record time to first view, elapsed time to acceptance, uncached input plus output by role including rework, coordinator share, first-review verdict and repair count. Flag unknown attribution. Report subscription headroom separately. Use the pilot to decide whether to continue.

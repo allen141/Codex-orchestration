@@ -29,21 +29,20 @@ The role-specific models, reasoning effort, notification rules, worker limits an
 
 Start with one worker. The global and dashboard ceilings are two active workers, including reviewers. Use a second slot only for independent work with confirmed ownership and enough capacity to preserve 30% of both subscription windows. Respect lower project caps. Pause dispatch when headroom is unknown. Pass the configured model and effort explicitly. Reuse a worker session for repairs within the same issue; use independent sessions for review. Do not monitor other chats or wait on external CI. Workers collect their own command results and complete unaffected checks before reporting a blocker. Workers explicitly wake the coordinator on results and blockers. If a worker crashes before sending, a developer message can trigger recovery. Pending CI alone does not wake a session. Never enable paid fallback.
 
-## Implementation model selection
+## Worker model trial
 
-Choose from these profiles in `projects.json` for every implementation and repair turn, including resumed work. Favor lower subscription usage per verified delivery even when it takes longer. Include review and rework when comparing similar deliveries.
+Use standard speed on new and resumed assignments. Keep Fast and priority service off. The trial changes the worker defaults in `projects.json` and leaves the coordinator and planner unchanged.
 
 | Assignment | Model | Effort |
 |---|---|---|
+| Implementation, tests, visual work and repairs | Sol | High |
+| Independent review and re-review | Sol | High |
+| Simple standalone tasks | Luna | High |
 | Mechanical edits with deterministic checks | Luna | Medium |
-| Routine development, tests and fixes (default) | Luna | High |
-| Bounded problems requiring deeper reasoning | Luna | Extra High |
-| Layout and browser interaction | Terra | High |
-| Detailed visual comparison or complex layout | Terra | Extra High |
-| Complex state, concurrency or migrations | Sol | High |
-| Difficult root-cause analysis | Sol | Extra High |
+| Status reporting | Luna | Low |
+| Separately justified difficult debugging | Sol | Extra High |
 
-Prefer increasing effort on a suitable model first. Choose Sol directly when the task warrants it. Record the reason for escalation. Recover missing tools and infrastructure separately.
+Compare similar deliveries on elapsed time, first-review acceptance, rework and attributable usage. Separate mixed-model issues from single-model comparisons.
 
 ## Worker autonomy
 
