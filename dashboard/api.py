@@ -233,9 +233,18 @@ app = FastAPI(title="Codex read-only dashboard", lifespan=lifespan)
 def _historical_assignment(thread_id, cutoff):
     """Return only time-bounded role/issue links for an allowlisted thread."""
     root = Path(STATE)
-    best = None
+    latest = None
+    assignments = set()
+
+    def record(observed, role, issue):
+        nonlocal latest
+        if latest is None or observed > latest:
+            latest = observed
+            assignments.clear()
+        if observed == latest:
+            assignments.add((role, issue if isinstance(issue, int) else None))
+
     def walk(value):
-        nonlocal best
         if isinstance(value, dict):
             observed = None
             for key in ("started_at", "requested_at", "at"):
@@ -248,14 +257,11 @@ def _historical_assignment(thread_id, cutoff):
                 issue = value.get("issue")
                 linked = value.get("thread_id") == thread_id or value.get("worker_session_id") == thread_id
                 if linked and role:
-                    candidate = (observed, str(role), issue if isinstance(issue, int) else None)
-                    if best is None or candidate[0] >= best[0]: best = candidate
+                    record(observed, str(role), issue)
                 if value.get("reviewer_session_id") == thread_id:
-                    candidate = (observed, "independent_review", issue if isinstance(issue, int) else None)
-                    if best is None or candidate[0] >= best[0]: best = candidate
+                    record(observed, "independent_review", issue)
                 if value.get("coordinator_session_id") == thread_id:
-                    candidate = (observed, "coordinator", None)
-                    if best is None or candidate[0] >= best[0]: best = candidate
+                    record(observed, "coordinator", None)
             for child in value.values(): walk(child)
         elif isinstance(value, list):
             for child in value: walk(child)
@@ -265,8 +271,12 @@ def _historical_assignment(thread_id, cutoff):
                 with file.open() as handle: walk(json.load(handle))
             except (OSError, ValueError): continue
     except OSError: return None, None
-    if not best: return None, None
-    return best[1], best[2]
+    # Equally recent contradictory roles cannot establish a classification.
+    # Agreement on a role can still leave the associated issue unresolved.
+    roles = {role for role, _ in assignments}
+    if len(roles) != 1: return None, None
+    issues = {issue for _, issue in assignments if issue is not None}
+    return next(iter(roles)), next(iter(issues)) if len(issues) == 1 else None
 
 def _historical_context(cutoff):
     """Read bounded, time-stamped queue, hold, CI and capacity records."""

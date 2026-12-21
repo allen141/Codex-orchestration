@@ -147,6 +147,44 @@ class HistoricalContextTests(unittest.TestCase):
                   [False, True, None, False], None)
             self._write("coordinator.json", {"assignments": [coordinator, chat, future]})
             self.assertEqual(check(known_roles, known_delegated, 1), known)
+
+            # Equally recent role observations are unordered across files.
+            conflict = {**worker, "role": "interactive", "at": "2026-12-20T21:06:00+01:00"}
+            unknown_roles = ["Coordinator", "Role unavailable", "Interactive chat", "Independent reviewer"]
+            unknown_delegated = [False, None, False, False]
+            for first, second in ((worker, conflict), (conflict, worker)):
+                with self.subTest(first=first["role"], second=second["role"]):
+                    self._write("coordinator.json", {"assignments": [coordinator, chat, second, second]})
+                    self._write("codex_orchestration-5.json", {"assignments": [first, reviewer]})
+                    ambiguous = check(unknown_roles, unknown_delegated, None)
+                    self.assertIsNone(ambiguous["sessions"][1]["issue"])
+                    # A later unambiguous observation resolves a prior conflict.
+                    later = {**worker, "at": "2026-12-20T20:25:00Z"}
+                    self._write("coordinator.json", {"assignments": [later, coordinator, chat, second]})
+                    check(unknown_roles, unknown_delegated, None)
+                    check(known_roles, known_delegated, 1, at="2026-12-20T20:25:00Z")
+
+            # Agreeing duplicates preserve the known assignment. A future
+            # contradiction is invisible until the instant it is observed.
+            later = {**worker, "at": "2026-12-20T20:25:00Z"}
+            later_conflict = {**later, "role": "interactive"}
+            self._write("coordinator.json", {"assignments": [coordinator, chat, worker, later_conflict]})
+            self._write("codex_orchestration-5.json", {"assignments": [worker, reviewer, later]})
+            check(known_roles, known_delegated, 1)
+            check(unknown_roles, unknown_delegated, None, at="2026-12-20T20:25:00Z")
+            # A role link can also conflict with another link in the same record.
+            self._write("coordinator.json", {"assignments": [coordinator, chat]})
+            self._write("codex_orchestration-5.json", {
+                "assignments": [{**worker, "reviewer_session_id": threads[1]}, reviewer]})
+            check(unknown_roles, unknown_delegated, None)
+
+            # Agreeing roles with distinct explicit issues keep the role known
+            # while withholding the disputed issue.
+            self._write("coordinator.json", {"assignments": [coordinator, chat, {**worker, "issue": 6}]})
+            self._write("codex_orchestration-5.json", {"assignments": [worker, reviewer]})
+            self.assertIsNone(check(known_roles, known_delegated, 1)["sessions"][1]["issue"])
+            self._write("coordinator.json", {"assignments": [coordinator, chat, future]})
+            self.assertEqual(check(known_roles, known_delegated, 1), known)
             # A fully classified active set may also have genuinely zero workers.
             self._write("codex_orchestration-5.json", {"assignments": [{**worker, "role": "interactive"}, reviewer]})
             check(["Coordinator", "Interactive chat", "Interactive chat", "Independent reviewer"],
