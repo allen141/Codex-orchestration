@@ -51,9 +51,11 @@ When using the container arrangement, bind the API inside its dedicated
 network rather than to host interfaces. Keep both networks internal and remove
 only the created containers and networks after the test. Record exact private
 route configuration and commands in the restricted handoff. Historical mode
-limits the HTTP surface to the entry page, built assets, replay API, view mode
-and read-only health. It takes precedence over an inherited live mode flag,
-rejects live/legacy APIs and write methods, and uses `Cache-Control: no-store`.
+limits the HTTP surface to the entry page, built assets, replay API, scoped
+Agents drill-down (`GET /api/direct/agents`), view mode and read-only health.
+It takes precedence over an inherited live mode flag, including for the Agents
+route regardless of its query parameters. It rejects live/legacy APIs and
+write methods, and uses `Cache-Control: no-store`.
 The private route is responsible for client authorization.
 
 1. Record the original reviewed SHA and candidate SHA, build hashes, authorized

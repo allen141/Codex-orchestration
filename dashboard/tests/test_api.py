@@ -50,7 +50,7 @@ class ApiTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 404)
                     self.assertEqual(response.headers["Cache-Control"], "no-store")
             for method in ("POST", "PUT", "PATCH", "DELETE"):
-                for path in ("/api/refresh", "/api/historical/overview"):
+                for path in ("/api/refresh", "/api/historical/overview", "/api/direct/agents"):
                     with self.subTest(method=method, path=path):
                         self.assertEqual(self.client.request(method, path).status_code, 404)
             response = self.client.get("/", follow_redirects=False)
@@ -67,6 +67,11 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(response.status_code, 503)
             self.assertEqual(response.headers["Cache-Control"], "no-store")
             self.assertEqual(self.client.get("/api/historical/overview?step=0").status_code, 503)
+            with patch.object(api, "_live_records", side_effect=AssertionError("live read in preview")):
+                response = self.client.get("/api/direct/agents?historical=false&step=-1")
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.json(), {"detail": "Unknown checkpoint"})
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
             live_snapshot.assert_not_called()
         self.assertEqual(self.client.get("/api/state?project=example/repo").status_code, 200)
 

@@ -27,3 +27,42 @@ body:has(.historical-view){background:#f6f7fb;color:#181d31}.app-header:has(+.hi
  .live-view .sectionhead h2{margin-bottom:0}
  .live-view .sectionhead .context{font-size:.8rem}
 }
+
+/* Direct Agents uses the same light panels and status hierarchy as Overview. */
+.historical-view .agent-link{background:#fff;color:#5945cc;border:1px solid #ded8ff;border-radius:8px;font-size:.86rem}
+.historical-view .agent-link:hover{background:#f0edff}
+.historical-view .agent .agent-link{margin-top:.5rem}
+.agents-page>.context{margin:.75rem 0}
+.agents-layout{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:1rem;align-items:start;margin-top:1rem}
+.agents-roster{display:grid;gap:1rem;min-width:0}
+.agents-panel{background:#fff;border:1px solid #e2e5ee;border-radius:12px;box-shadow:0 2px 4px #18224508;min-width:0}
+.agents-panel h2{margin:0;padding:.9rem 1rem;font-size:1.05rem;border-bottom:1px solid #e2e5ee}
+.agent-row{display:flex;align-items:center;gap:.65rem;width:100%;text-align:left;background:#fff;border:0;border-bottom:1px solid #e2e5ee;border-radius:0;padding:.8rem 1rem;color:#181d31}
+.agent-row:last-child{border-bottom:0;border-radius:0 0 12px 12px}
+.agent-row:hover,.agent-row[aria-pressed=true]{background:#f0edff}
+.agent-icon{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:9px;background:#f0edff;color:#5945cc;font-size:1.3rem}
+.agent-row-label{display:grid;flex:1;min-width:0;overflow-wrap:anywhere;font-size:.9rem}
+.agent-row-label small{font-size:.72rem;color:#69728a}
+.agent-status{flex:none;font-size:.72rem;font-weight:600;border-radius:1rem;padding:.25rem .6rem;background:#eef0f4;color:#59637b}
+.agent-status[data-status=Working]{background:#e5f5ed;color:#18795a}
+.agent-status[data-status=Blocked]{background:#fff1d9;color:#8a530c}
+.agent-status[data-status=Completed]{background:#e9efff;color:#3156a0}
+.selected-agent{padding:0 1rem 1rem}
+.selected-agent h2{margin:0 -1rem .8rem;outline-offset:-3px}
+.selected-agent .cardtop{align-items:flex-start}
+.agent-facts{display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin:1rem 0}
+.agent-facts>div{min-width:0}
+.agent-facts dt{color:#69728a;font-size:.75rem}
+.agent-facts dd{margin:0;overflow-wrap:anywhere;font-size:.88rem}
+.selected-agent .context{font-size:.8rem;overflow-wrap:anywhere}
+.selected-agent .agent-link{margin-top:.75rem}
+@media(max-width:650px){
+ .agents-layout{grid-template-columns:1fr}
+ .selected-agent.has-selection{grid-row:1}
+ .agent-row{padding:.75rem .65rem}
+ .agent-facts{gap:.6rem}
+ .historical-view .sectionhead{flex-wrap:wrap}
+}
+body:has(.historical-view){min-height:100vh}
+.agents-page .empty{color:#59637b;border-color:#cbd1df}
+.selected-agent h2:focus-visible{outline:2px solid #6754e9;outline-offset:-3px}

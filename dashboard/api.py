@@ -14,6 +14,7 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+import agent_details
 from history.attribution import ATTRIBUTION_CONFLICT, reconcile_run_sessions
 
 DB = os.getenv("DASHBOARD_DB", "/data/history.sqlite")
@@ -240,7 +241,7 @@ app = FastAPI(title="Codex read-only dashboard", lifespan=lifespan)
 async def direct_routes(request: Request, call_next):
     path = request.url.path
     if os.getenv("HISTORICAL_PREVIEW") == "1":
-        allowed = path in ("/", "/health", "/api/historical/overview", "/api/view-mode") or path.startswith("/assets/")
+        allowed = path in ("/", "/health", "/api/historical/overview", "/api/direct/agents", "/api/view-mode") or path.startswith("/assets/")
         if request.method not in ("GET", "HEAD") or not allowed:
             response = JSONResponse({"detail": "Not available in historical preview"}, status_code=404)
         elif path == "/" and "historical" not in request.query_params:
@@ -252,7 +253,7 @@ async def direct_routes(request: Request, call_next):
 
     # The live direct mode must not reach the legacy stores or collector routes.
     if _direct_mode() and path.startswith("/api/"):
-        allowed = {"/api/historical/overview", "/api/live/overview", "/api/view-mode"}
+        allowed = {"/api/historical/overview", "/api/live/overview", "/api/direct/agents", "/api/view-mode"}
         if request.method != "GET" or path not in allowed:
             return JSONResponse({"detail": "Route unavailable in direct Overview mode"}, status_code=404)
     return await call_next(request)
@@ -602,13 +603,14 @@ def _live_launches(claims, cutoff):
     return latest
 
 
-def _live_turn_gap(history, tid, latest, receipts, cutoff_s):
+def _live_turn_gap(history, tid, latest, receipts, cutoff_s, *, identity_only=False):
     """Check whether an eligible App receipt disagrees with readable history."""
     for turn, observed, terminal in receipts:
         if latest and turn == latest[0]:
             # Explicit native completion supersedes a possibly stale start
             # receipt. A terminal App receipt contradicts a native open turn.
-            if terminal and (latest[2] is None or latest[2] > cutoff_s):
+            # Agents compares the full timestamped terminal outcomes separately.
+            if not identity_only and terminal and (latest[2] is None or latest[2] > cutoff_s):
                 return "App completion and native turn history disagree."
             continue
         if latest:
@@ -628,7 +630,9 @@ def _live_turn_gap(history, tid, latest, receipts, cutoff_s):
         # The latest App launch itself is absent from the eligible history.
         # A same-turn terminal receipt can establish completion of that turn;
         # it cannot settle a conflicting open native turn.
-        if not terminal or (latest and (latest[2] is None or latest[2] > cutoff_s)):
+        # A detail roster needs the latest native turn itself, even when an
+        # App terminal receipt is sufficient to settle Overview's open count.
+        if identity_only or not terminal or (latest and (latest[2] is None or latest[2] > cutoff_s)):
             return "Native turn history is incomplete for a recorded App launch."
     return None
 
@@ -711,11 +715,7 @@ def health():
     healthy = usable and local_age is not None and local_age <= 60 and github_age is not None and github_age <= 600 and not refresh["local_error"] and not refresh["github_error"]
     return JSONResponse({"status": "ok" if healthy else "degraded", "database_present": Path(DB).is_file(), "local_age_seconds": local_age, "github_age_seconds": github_age, "error": refresh["error"], "at": now()}, status_code=200 if healthy else 503)
 
-@app.get("/api/historical/overview")
-def historical_overview(step: int = 0, at: Optional[str] = None):
-    """Allowlisted, fixed-cutoff preview over selected source threads."""
-    from datetime import datetime, timezone
-    if not _direct_mode(): raise HTTPException(status_code=404, detail="Historical preview is disabled")
+def _historical_cutoff(step, at):
     cutoffs = ["2026-12-20T20:24:30Z", "2026-12-20T23:49:30Z", "2026-12-20T23:58:30Z", "2026-12-21T00:03:00Z"]
     if at is None:
         if step < 0 or step >= len(cutoffs): raise HTTPException(status_code=404, detail="Unknown checkpoint")
@@ -728,6 +728,14 @@ def historical_overview(step: int = 0, at: Optional[str] = None):
         if requested_cutoff.tzinfo is None or requested_cutoff.utcoffset() != timezone.utc.utcoffset(requested_cutoff) or not lower_bound <= requested_cutoff <= upper_bound:
             raise HTTPException(status_code=404, detail="Historical time is outside the approved replay range")
         cutoff_text = requested_cutoff.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return cutoff_text
+
+
+@app.get("/api/historical/overview")
+def historical_overview(step: int = 0, at: Optional[str] = None):
+    """Allowlisted, fixed-cutoff preview over selected source threads."""
+    if not _direct_mode(): raise HTTPException(status_code=404, detail="Historical preview is disabled")
+    cutoff_text = _historical_cutoff(step, at)
     state_path, history_path = _codex_paths()
     if not state_path.is_file() or not history_path.is_file(): raise HTTPException(status_code=503, detail="Historical source unavailable")
     cutoff = datetime.fromisoformat(cutoff_text.replace("Z", "+00:00")); cutoff_ms=int(cutoff.timestamp()*1000)
@@ -877,6 +885,65 @@ def live_overview():
     if os.getenv("LIVE_OVERVIEW") != "1" or os.getenv("HISTORICAL_PREVIEW") == "1":
         raise HTTPException(status_code=404, detail="Live Overview is disabled")
     return JSONResponse(_cached_live_snapshot(), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/direct/agents")
+def direct_agents(historical: bool = False, step: int = 0, at: Optional[str] = None):
+    """Read a bounded session roster without consulting the legacy collector."""
+    if not _direct_mode():
+        raise HTTPException(status_code=404, detail="Direct Agents is disabled")
+    if os.getenv("HISTORICAL_PREVIEW") == "1" or os.getenv("LIVE_OVERVIEW") != "1":
+        historical = True
+    cutoff = _timestamp(_historical_cutoff(step, at)) if historical else datetime.now(timezone.utc)
+    cutoff_ms = int(cutoff.timestamp()*1000)
+    ids = None
+    if historical:
+        ids = [v.strip() for v in os.getenv("HISTORICAL_THREAD_IDS", "").split(",") if v.strip()]
+        if len(ids) != 4 or len(set(ids)) != 4:
+            raise HTTPException(status_code=503, detail="Historical source scope unavailable")
+    try:
+        state_path, history_path = _codex_paths()
+        root = Path(STATE)
+        if historical:
+            records = _read_assignment_records((root / "codex_orchestration-5.json", root / "coordinator.json"))
+            launches = {}
+        else:
+            claims = _live_records()
+            records = list(claims.values()) + _read_assignment_records([root / "coordinator.json"])
+            for claim in claims.values():
+                supervisor = claim.get("supervisor_thread_id")
+                observed = claim.get("started_at") or claim.get("requested_at")
+                if supervisor and observed:
+                    records.append({"thread_id": supervisor, "role": "coordinator", "at": observed})
+            launches = _live_launches(claims.values(), cutoff)
+        bound = agent_details.bound_records(records, cutoff, _timestamp)
+        detail_launches = _live_launches(records, cutoff)
+        titles = agent_details.task_titles(records, cutoff, _timestamp)
+        with closing(_source_connection(state_path)) as state, closing(_source_connection(history_path)) as history:
+            state.execute("BEGIN")
+            history.execute("BEGIN")
+            history.execute("SELECT thread_id,turn_id,started_at,completed_at,status,rollout_ordinal FROM thread_turns LIMIT 0")
+            history.execute("SELECT thread_id,turn_id,item_type,created_at_ms FROM thread_items LIMIT 0")
+            columns = {row[1] for row in history.execute("PRAGMA table_info(thread_turns)")}
+            error_column = "error_json IS NOT NULL" if "error_json" in columns else "NULL"
+            metadata, incomplete, archive_limited = agent_details.session_metadata(state, cutoff_ms, ids, LIVE_MAX_THREADS)
+            if not historical:
+                visible = {meta[0] for meta, _ in metadata if meta[-1] == 0}
+                incomplete = _missing_live_state(state, history, visible, launches, int(cutoff.timestamp()))
+            assignments = agent_details.assignment_records(records, (meta[0] for meta, _ in metadata))
+            rows = [agent_details.details(
+                history, meta, key, cutoff, historical,
+                _historical_assignment(meta[0], cutoff, assignments[meta[0]]), titles,
+                detail_launches.get(meta[0], ()), bound, _live_turn_gap, _timestamp, error_column,
+            ) for meta, key in metadata]
+        rows.sort(key=lambda row: (row["status"] == "Working", row["last_update"] or "", row["key"]), reverse=True)
+        return JSONResponse({
+            "cutoff_utc": cutoff.isoformat().replace("+00:00", "Z"),
+            "sessions": rows, "coverage_incomplete": incomplete or any(row["status"] == "Unknown" for row in rows),
+            "archive_limited": archive_limited,
+        }, headers={"Cache-Control": "no-store"})
+    except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError, OverflowError):
+        raise HTTPException(status_code=503, detail="Agent metadata unavailable") from None
 
 
 @app.get("/api/refresh")
