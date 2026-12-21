@@ -11,6 +11,10 @@ Record thread outcomes (or legacy process outcomes) and reconcile PR state. A co
 
 For each issue persist a review_fix_pass counter and repair history. Before dispatch, save the intended pass, base SHA, finding IDs and severities under the issue lock. Confirm the pass exactly once on actual worker start. Reconcile uncertain launches by thread and turn ID before retrying. Never reset passes for a new head, handoff or restart. Reuse the implementation thread. Send the pass number, eligible IDs and one link to the reviewer and CI evidence. Delegates read the details. Respect specific developer limits and existing approval, ownership, reserve and worker gates.
 
+## Review handoff
+
+Before dispatch check for a valid independent verdict on the exact head and for an active review of it. Avoid duplicate work. For a repaired head send the same reviewer the previous reviewed SHA, new SHA, finding IDs, prior verdict, outstanding gates and repair evidence links. Specify the [targeted repair recheck](../verify-and-merge/SKILL.md#targeted-repair-recheck). Record scope and any reason for widening it. Preserve the existing budget and holds.
+
 ## Dispatch environment
 
 Provision the worktree and private artifact directory before launch. Confirm the assigned workspace and evidence paths work with the selected sandbox. On Unraid use the host Codex launcher, with the bundled sandbox intact. Grant only the assigned private artifact directory as an extra writable root for each worker. Use automatic review for scoped exceptions. Keep the coordinator state, other worktrees and other workers' evidence outside the write scope. Hand off paths directly. A worker need not parse dispatch state, inspect launch permissions or wait for coordinator confirmation.

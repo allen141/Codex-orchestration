@@ -153,6 +153,12 @@
   "review_repairs": {
     "target_routine_passes": 1,
     "reuse_independent_reviewer": true,
+    "recheck": {
+      "repair_scope": "targeted",
+      "full_review_triggers": ["substantial_architecture_change", "new_functionality"],
+      "require_current_head_verdict": true,
+      "reuse_valid_evidence": true
+    },
     "fix_passes": [
       ["high", "medium", "low"],
       ["high", "medium"],

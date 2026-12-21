@@ -22,7 +22,7 @@ One coordinator allocates capacity across projects. Each project owns its reposi
 | R10 | Phone access | From a phone, inspect priorities, status, usage, reviews and blockers, respond to decisions and pause work. Prefer the ChatGPT app. Record any actions requiring another app. |
 | R11 | Traceability | From a feature, locate tasks, attempts, diffs, review verdicts, CI results, merge commit, recovery work and outstanding decisions after restart. |
 | R12 | Developer ownership | Before implementation the worker verifies the toolchain and test inputs. Before review it supplies a checklist linking each criterion to evidence on the candidate commit, including browser evidence for UI work. |
-| R13 | Review continuity | An independent reviewer returns consolidated findings and rechecks each new head. The coordinator records reviewer changes, repair passes and reasons for extra rounds. |
+| R13 | Review continuity | An independent reviewer reviews the initial candidate fully and checks each repaired head against the findings, affected behavior and remaining gates. Record the reason for any renewed full review. The coordinator records reviewer changes, repair passes and reasons for extra rounds. |
 | R14 | Milestone supervision | The coordinator handles verified candidates, blockers and integration. Internal worker edits and test retries require no coordinator handoff. |
 | R15 | Efficient implementation | Record the selected registry profile, effort, speed and rationale for each initial or resumed implementation, debugging, repair and independent review turn. Compare attributable usage across the whole verified delivery, including review and repairs. |
 

@@ -11,7 +11,7 @@ Use the role and scope in your assignment. You already own that work. Handle set
 If one finding is blocked, finish every independent fix and check. Document the dependency and remaining gaps. Never claim a blocked gate passed. Run your own builds, tests and browser checks to completion, collect exit codes and diagnose failures. The prohibition on waiting applies to monitoring other chats and external CI. It does not apply to collecting results from your own commands.
 
 - Implementers own the change through a tested, self-reviewed candidate. Fix issues you find and prepare the linked PR.
-- Independent reviewers inspect the assigned commit and original acceptance criteria. Verify the behavior yourself, keep the candidate unchanged and report one consolidated verdict.
+- Independent reviewers inspect the assigned commit and original acceptance criteria. Review the initial candidate fully. On repair verify the findings, affected behavior and unresolved gates independently. Reuse valid evidence. Repeat a full review only for major architecture changes or new functionality. Keep the candidate unchanged and report one consolidated verdict per head.
 
 Do not dispatch other workers, approve your own work, merge, deploy or broaden access. Protect private data. Send one compact checkpoint and notification for the requested handoff or a genuine blocker. Escalate when permitted alternatives are exhausted, ownership conflicts, a limit is reached, or you need a product decision or new authority. Include what you tried and the smallest decision needed.
 

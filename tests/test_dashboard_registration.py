@@ -86,6 +86,15 @@ class DashboardRegistration(unittest.TestCase):
             with self.subTest(role=role):
                 self.assertEqual(models[role], dict(model=model, reasoning_effort=effort))
 
+    def test_targeted_recheck_preserves_pilot_limit(self):
+        policy = REGISTRY["review_repairs"]["recheck"]
+        self.assertEqual(policy["repair_scope"], "targeted")
+        self.assertCountEqual(policy["full_review_triggers"],
+                              ["substantial_architecture_change", "new_functionality"])
+        self.assertTrue(policy["require_current_head_verdict"])
+        self.assertTrue(policy["reuse_valid_evidence"])
+        self.assertEqual(REGISTRY["phase_one"]["review_repair_limit"], 1)
+
     def test_review_repair_schedule(self):
         policy = REGISTRY["review_repairs"]
         self.assertEqual(policy["target_routine_passes"], 1)

@@ -71,7 +71,7 @@ worker to fix all eligible findings in one pass.
 | 3 | High | Medium, Low |
 
 Initial implementation and infrastructure recovery have separate attempt counts.
-After each fix, independently review the new commit and recheck CI. A High finding
+After each fix, independently [recheck the findings and affected behavior](.agents/skills/verify-and-merge/SKILL.md#targeted-repair-recheck) on the new commit and verify current CI. Project limits take precedence over this schedule. Phase 1 #28 allows one repair pass. A High finding
 remaining after pass 3 pauses the affected delivery for the developer. Open or
 reuse a linked issue for every other unresolved finding without granting readiness.
 Required acceptance criteria, review, CI and branch protections always apply.
