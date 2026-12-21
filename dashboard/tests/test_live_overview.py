@@ -195,6 +195,150 @@ class LiveOverviewTests(unittest.TestCase):
         self.write_claim(guardian)
         self.assertEqual(self.read()["open_count"], 0)
 
+    def test_missing_state_for_corroborated_turn_preserves_known_rows(self):
+        claim = self.launch_claim()
+        claim["duplicate"] = copy.deepcopy(claim)
+        claim["reviewer"] = {"thread_id": "fixture-reviewer", "role": "independent_review",
+                             "at": "2026-12-21T11:59:00Z"}
+        self.write_claim(claim)
+        self.start("fixture-worker")
+        before = self.read()
+        self.assertEqual(before["open_count"], 1)
+        worker_key = before["sessions"][0]["key"]
+        with sqlite3.connect(self.state) as db:
+            worker = db.execute("SELECT * FROM threads WHERE id='fixture-worker'").fetchone()
+            db.execute("DELETE FROM threads WHERE id='fixture-worker'")
+        missing = self.read()
+        self.assertTrue(missing["state_coverage_incomplete"])
+        self.assertIsNone(missing["open_count"])
+        self.assertIsNone(missing["delegated_count"])
+        self.assertEqual(missing["sessions"], [])
+        with patch.object(api, "_cached_live_snapshot", return_value=missing):
+            self.assertEqual(api.health().status_code, 503)
+        self.start("fixture-reviewer")
+        partial = self.read()
+        self.assertTrue(partial["state_coverage_incomplete"])
+        self.assertIsNone(partial["open_count"])
+        self.assertEqual([r["label"] for r in partial["sessions"]], ["Independent reviewer"])
+        self.assertEqual(partial["sessions"][0]["status"], "Active")
+        self.assertNotIn("fixture-worker", json.dumps(partial))
+        with sqlite3.connect(self.state) as db:
+            db.execute("INSERT INTO threads VALUES (?,?,?,?,?,?)", worker)
+        restored = self.read()
+        self.assertFalse(restored["state_coverage_incomplete"])
+        self.assertEqual(restored["open_count"], 2)
+        self.assertIn(worker_key, [r["key"] for r in restored["sessions"]])
+
+    def test_missing_state_exclusions_and_stale_or_unmatched_receipts(self):
+        self.write_claim(self.launch_claim())
+        self.start("fixture-worker")
+        # The row exists but is expressly outside the currently visible scope.
+        for column, value in (
+            ("archived", 1), ("thread_source", "guardian_review"),
+            ("thread_source", "subagent"), ("source", "guardian"),
+            ("created_at_ms", self.ms + 1000),
+        ):
+            with self.subTest(column=column, value=value), sqlite3.connect(self.state) as db:
+                db.execute("UPDATE threads SET archived=0, thread_source='agent_created_thread', "
+                           "source='vscode', created_at_ms=? WHERE id='fixture-worker'", (self.ms - 5000,))
+                db.execute(f"UPDATE threads SET {column}=? WHERE id='fixture-worker'", (value,))
+                db.commit()
+                view = self.read()
+                self.assertEqual(view["open_count"], 0)
+                self.assertFalse(view["state_coverage_incomplete"])
+        with sqlite3.connect(self.state) as db:
+            db.execute("DELETE FROM threads WHERE id='fixture-worker'")
+        # An unmatched/future/malformed launch is not positive current native
+        # corroboration, and a receipt for an excluded Guardian is ignored.
+        for claim in (
+            self.launch_claim(turn="unmatched"),
+            self.launch_claim(at="2026-12-21T12:00:01Z"),
+        ):
+            self.write_claim(claim)
+            self.assertEqual(self.read()["open_count"], 0)
+        malformed = self.launch_claim()
+        malformed["launch_receipt"]["thread_id"] = "fixture-other"
+        self.write_claim(malformed)
+        self.assertEqual(self.read()["open_count"], 0)
+        guardian = self.launch_claim(turn="guardian-turn")
+        guardian["thread_id"] = guardian["launch_receipt"]["thread_id"] = "fixture-guardian"
+        self.write_claim(guardian)
+        self.assertEqual(self.read()["open_count"],0)
+        # A later recorded native turn supersedes an older bound receipt.
+        self.write_claim(self.launch_claim())
+        with sqlite3.connect(self.history) as db:
+            db.execute("INSERT INTO thread_turns VALUES (?,?,?,?,?,?)", ("fixture-worker", "new",
+                       self.seconds - 2, self.seconds, "completed", 2))
+        view = self.read()
+        self.assertEqual(view["open_count"], 0)
+        self.assertFalse(view["state_coverage_incomplete"])
+
+    def test_missing_state_terminal_and_contradictory_native_coverage(self):
+        self.write_claim(self.launch_claim(terminal="2026-12-21T12:00:00Z"))
+        self.start("fixture-worker")
+        with sqlite3.connect(self.state) as db:
+            db.execute("DELETE FROM threads WHERE id='fixture-worker'")
+        # App terminal receipt disagrees with a still-open native turn.
+        self.assertTrue(self.read()["state_coverage_incomplete"])
+        with sqlite3.connect(self.history) as db:
+            db.execute("UPDATE thread_turns SET completed_at=? WHERE thread_id='fixture-worker'", (self.seconds,))
+        # Native completion timestamp and inProgress status disagree.
+        self.assertTrue(self.read()["state_coverage_incomplete"])
+        with sqlite3.connect(self.history) as db:
+            db.execute("UPDATE thread_turns SET status='completed' WHERE thread_id='fixture-worker'")
+        result = self.read()
+        self.assertFalse(result["state_coverage_incomplete"])
+        self.assertEqual(result["open_count"], 0)
+        # A completion beyond the cutoff cannot establish an earlier idle turn.
+        with sqlite3.connect(self.history) as db:
+            db.execute("UPDATE thread_turns SET completed_at=? WHERE thread_id='fixture-worker'", (self.seconds+1,))
+        self.assertTrue(self.read()["state_coverage_incomplete"])
+
+    def test_state_gap_cache_expiry_reappearance_and_unavailable_state(self):
+        self.write_claim(self.launch_claim())
+        self.start("fixture-worker")
+        read = api._live_overview
+        with patch.object(api, "time") as fake_time, patch.object(api, "_live_overview", side_effect=lambda _:read(self.cutoff)):
+            clock = fake_time.monotonic
+            clock.return_value = 100
+            first = api.live_overview()
+            self.assertEqual(json.loads(first.body)["open_count"],1)
+            with sqlite3.connect(self.state) as db:
+                worker = db.execute("SELECT * FROM threads WHERE id='fixture-worker'").fetchone()
+                db.execute("DELETE FROM threads WHERE id='fixture-worker'")
+            clock.return_value = 104
+            self.assertEqual(api.live_overview().body,first.body)
+            self.assertEqual(api.health()["status"],"ok")
+            clock.return_value = 106
+            partial = api.live_overview()
+            self.assertIsNone(json.loads(partial.body)["open_count"])
+            self.assertEqual(api.health().status_code,503)
+            with sqlite3.connect(self.state) as db:
+                db.execute("INSERT INTO threads VALUES (?,?,?,?,?,?)", worker)
+            clock.return_value = 112
+            self.assertEqual(json.loads(api.live_overview().body)["open_count"],1)
+            self.state.rename(self.root / "missing-state.sqlite")
+            clock.return_value = 118
+            with self.assertRaises(HTTPException) as error:
+                api.live_overview()
+            self.assertEqual(error.exception.status_code,503)
+            self.assertEqual(api.health().status_code,503)
+
+    def test_empty_state_requires_compatible_history(self):
+        with sqlite3.connect(self.state) as db:
+            db.execute("DELETE FROM threads")
+        self.assertEqual(self.read()["open_count"],0)
+        with sqlite3.connect(self.history) as db:
+            db.execute("DROP TABLE thread_turns")
+        with self.assertRaises(sqlite3.Error):
+            self.read()
+        read = api._live_overview
+        with patch.object(api, "_live_overview", side_effect=lambda _:read(self.cutoff)):
+            with self.assertRaises(HTTPException) as error:
+                api.live_overview()
+            self.assertEqual(error.exception.status_code,503)
+            self.assertEqual(api.health().status_code,503)
+
     def ci_claim(self):
         sha = "a" * 40
         return {

@@ -758,6 +758,32 @@ def _live_records():
     return result
 
 
+def _missing_live_state(state, history, visible, launches, cutoff_s):
+    """Detect corroborated open turns missing from the state projection.
+
+    Only check identities from eligible, bound App launch receipts. A state
+    row explicitly outside the visible scope is excluded, even if history
+    retains its open turn. Missing state metadata cannot establish visibility.
+    """
+    for tid, receipts in launches.items():
+        if tid in visible or state.execute("SELECT 1 FROM threads WHERE id=?", (tid,)).fetchone():
+            continue
+        latest = history.execute(
+            "SELECT turn_id,completed_at,status FROM thread_turns "
+            "WHERE thread_id=? AND started_at IS NOT NULL AND started_at<=? "
+            "ORDER BY started_at DESC,rollout_ordinal DESC LIMIT 1",
+            (tid, cutoff_s),
+        ).fetchone()
+        if not latest or not any(turn == latest[0] for turn, _, _ in receipts):
+            # A stale/unmatched receipt alone is insufficient to establish
+            # an open native turn outside the known visible state scope.
+            continue
+        completed, status = latest[1:]
+        if completed is None or completed > cutoff_s or status == "inProgress":
+            return True
+    return False
+
+
 def _live_overview(cutoff):
     state_path, history_path = _codex_paths()
     claims = _live_records()
@@ -783,6 +809,9 @@ def _live_overview(cutoff):
     with closing(_source_connection(state_path)) as state, closing(_source_connection(history_path)) as history:
         state.execute("BEGIN")
         history.execute("BEGIN")
+        # Validate the turn schema even when there are no visible threads or
+        # bound launches to query; an unreadable history is not a known zero.
+        history.execute("SELECT thread_id,started_at,completed_at,status,rollout_ordinal FROM thread_turns LIMIT 0")
         # App-visible user and agent-created threads. Guardian and nested
         # subagent sources are excluded before applying the limit or counting.
         threads = state.execute(
@@ -802,11 +831,13 @@ def _live_overview(cutoff):
             if row:
                 rows.append(row)
         rows.sort(key=lambda row: (row["last_event_utc"] or "", row["key"]), reverse=True)
-        uncertain = any(row["status"] == "Unconfirmed" for row in rows)
+        state_gap = _missing_live_state(state, history, keys, launches, int(cutoff.timestamp()))
+        uncertain = state_gap or any(row["status"] == "Unconfirmed" for row in rows)
         return {
             "cutoff_utc": cutoff.isoformat().replace("+00:00", "Z"),
             "sessions": rows, "open_count": None if uncertain else len(rows),
             "delegated_count": None if uncertain else _worker_count(rows),
+            "state_coverage_incomplete": state_gap,
             "activity": _historical_activity(history, list(keys), cutoff_ms, keys, cutoff_ms - 7200000),
             "context": context,
             "source": "Codex SQLite and timestamped orchestration records",
