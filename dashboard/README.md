@@ -277,3 +277,33 @@ from `dashboard/`; it checks repeat start, recovery after a projector failure,
 update hook invocation, clean stop and no post-stop polling. The host hook and
 Unraid plugin configuration are examples only and were not installed on a
 production host.
+
+## Isolated direct Overview
+
+The live Overview is opt-in through `LIVE_OVERVIEW=1`. Run the API and
+built UI in an isolated preview, with the native Codex state and thread-history
+SQLite databases (including WAL and SHM sidecars) and orchestration state
+mounted read-only. Set `CODEX_STATE_DB`, `CODEX_HISTORY_DB` and
+`DASHBOARD_STATE` to those authorized sources. The historical replay is
+available from the same UI when its approved `HISTORICAL_THREAD_IDS` and
+optional historical evidence inputs are configured. `HISTORICAL_PREVIEW=1`
+continues to provide the fixed replay alone.
+
+Direct mode queries the existing databases on demand. It starts no collector,
+initializes no dashboard database and disables legacy API routes and mutating
+refresh requests. The live view includes unarchived App user and agent-created
+threads, excluding Guardian reviews, and shows unresolved roles and
+contradictory turn evidence as unavailable or unconfirmed. Role and issue
+associations require timestamped orchestration evidence.
+
+The UI refreshes every 10 seconds while visible, with an immediate request when
+it returns to visibility. Hidden pages and closed views cancel pending requests
+and stop intervals. The server retains at most one sanitized observation in
+memory for five seconds and reports its original UTC observation time. An
+expired observation is reread from the sources. Failed reads return unavailable;
+a page with a previous successful observation labels it stale until recovery.
+The selected session details and historical cutoff are retained in the page URL
+across reloads. Direct mode requires no legacy volumes or GitHub token.
+
+This preview configuration is intended for isolated verification. The existing
+deployment and release configuration follows its separately approved rollout.

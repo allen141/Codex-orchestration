@@ -1,11 +1,12 @@
 """Read-only HTTP interface over the D01 SQLite history store."""
 import asyncio
+import hashlib
 import json
 import os
 import sqlite3
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -20,7 +21,7 @@ STATE = os.getenv("DASHBOARD_STATE", "/inputs/state")
 ARTIFACTS = os.getenv("DASHBOARD_ARTIFACTS", "/inputs/artifacts")
 SOURCE_DB = os.getenv("DASHBOARD_SOURCE_DB", "/projection/history.sqlite")
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
-if not GITHUB_TOKEN and os.getenv("GITHUB_TOKEN_FILE"):
+if not GITHUB_TOKEN and os.getenv("GITHUB_TOKEN_FILE") and os.getenv("LIVE_OVERVIEW") != "1" and os.getenv("HISTORICAL_PREVIEW") != "1":
     try: GITHUB_TOKEN = Path(os.environ["GITHUB_TOKEN_FILE"]).read_text().strip()
     except OSError: GITHUB_TOKEN = None
 GITHUB_REPOS = [x.strip() for x in os.getenv("GITHUB_REPOS", "").split(",") if x.strip()]
@@ -214,7 +215,7 @@ async def scheduled_github():
 
 @asynccontextmanager
 async def lifespan(_app):
-    if os.getenv("HISTORICAL_PREVIEW") == "1":
+    if _direct_mode():
         yield
         return
     from history.collector import connect
@@ -228,9 +229,41 @@ async def lifespan(_app):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def _direct_mode():
+    return os.getenv("HISTORICAL_PREVIEW") == "1" or os.getenv("LIVE_OVERVIEW") == "1"
+
+
 app = FastAPI(title="Codex read-only dashboard", lifespan=lifespan)
 
-def _historical_assignment(thread_id, cutoff):
+
+@app.middleware("http")
+async def direct_routes(request, call_next):
+    # The direct modes must not reach the legacy stores or collector routes.
+    if _direct_mode() and request.url.path.startswith("/api/"):
+        allowed = {"/api/historical/overview", "/api/live/overview", "/api/view-mode"}
+        if request.method != "GET" or request.url.path not in allowed:
+            return JSONResponse({"detail": "Route unavailable in direct Overview mode"}, status_code=404)
+    return await call_next(request)
+
+
+@app.get("/api/view-mode")
+def view_mode():
+    return {"mode": "live" if os.getenv("LIVE_OVERVIEW") == "1" else
+            "historical" if os.getenv("HISTORICAL_PREVIEW") == "1" else "legacy"}
+
+
+def _read_assignment_records(paths):
+    records = []
+    for path in paths:
+        try:
+            with path.open() as handle:
+                records.append(json.load(handle))
+        except (OSError, ValueError):
+            continue
+    return records
+
+
+def _historical_assignment(thread_id, cutoff, records=None):
     """Return only time-bounded role/issue links for an allowlisted thread."""
     root = Path(STATE)
     latest = None
@@ -265,12 +298,10 @@ def _historical_assignment(thread_id, cutoff):
             for child in value.values(): walk(child)
         elif isinstance(value, list):
             for child in value: walk(child)
-    try:
-        for file in (root / "codex_orchestration-5.json", root / "coordinator.json"):
-            try:
-                with file.open() as handle: walk(json.load(handle))
-            except (OSError, ValueError): continue
-    except OSError: return None, None
+    if records is None:
+        records = _read_assignment_records((root / "codex_orchestration-5.json", root / "coordinator.json"))
+    for value in records:
+        walk(value)
     # Equally recent contradictory roles cannot establish a classification.
     # Agreement on a role can still leave the associated issue unresolved.
     roles = {role for role, _ in assignments}
@@ -278,15 +309,97 @@ def _historical_assignment(thread_id, cutoff):
     issues = {issue for _, issue in assignments if issue is not None}
     return next(iter(roles)), next(iter(issues)) if len(issues) == 1 else None
 
-def _historical_context(cutoff):
+def _live_ci_receipts(claims, cutoff):
+    """Select time-bounded, identity-checked current PR workflow receipts."""
+    repo = "allen141/Codex-orchestration"
+    runs = {}
+    for issue, claim in claims.items():
+        ci = claim.get("ci")
+        if not isinstance(ci, dict):
+            continue
+        sha = claim.get("sha")
+        branch = claim.get("branch")
+        observed = _timestamp(claim.get("updated_at"))
+        event_at = _timestamp(ci.get("updated_at"))
+        run, attempt = ci.get("id"), ci.get("run_attempt")
+        if (claim.get("repository") != repo or claim.get("issue") != issue
+                or not isinstance(sha, str) or len(sha) != 40
+                or any(ch not in "0123456789abcdef" for ch in sha)
+                or not isinstance(branch, str) or not branch
+                or ci.get("repo") != repo or ci.get("head_sha") != sha
+                or ci.get("head_branch") != branch or ci.get("name") != "Dashboard"
+                or ci.get("path") != ".github/workflows/dashboard.yml"
+                or ci.get("event") != "pull_request" or ci.get("identity") is not True
+                or type(run) is not int or run <= 0 or type(attempt) is not int or attempt <= 0
+                or not observed or not event_at or not event_at <= observed <= cutoff):
+            continue
+        linked = ci.get("linked")
+        if linked is not None and (not isinstance(linked, list)
+                                   or claim.get("pr_number", claim.get("pr")) not in linked):
+            continue
+        jobs = ci.get("jobs")
+        matching = [job for job in jobs if isinstance(job, dict) and job.get("name") == "dashboard-tests"
+                    and type(job.get("id")) is int and job["id"] > 0
+                    and type(job.get("run_id")) is int and job["run_id"] == run
+                    and type(job.get("run_attempt")) is int and job["run_attempt"] == attempt
+                    and job.get("head_sha") == sha] if isinstance(jobs, list) else []
+        job_ids = {job["id"] for job in matching}
+        success = (ci.get("pass") is True and ci.get("status") == "completed"
+                   and ci.get("conclusion") == "success" and len(job_ids) == 1
+                   and all(job.get("status") == "completed" and job.get("conclusion") == "success"
+                           for job in matching))
+        order = (attempt, event_at)
+        evidence = (issue, success, next(iter(job_ids)) if len(job_ids) == 1 else None, sha)
+        previous = runs.get(run)
+        if previous is None or order > previous[0]:
+            runs[run] = (order, {evidence})
+        elif order == previous[0]:
+            previous[1].add(evidence)
+    # A rerun supersedes an older attempt of the same run. Count the run once
+    # and withhold conflicting copies. A later enclosing snapshot is only
+    # evidence that the result had been recorded by that observation time.
+    result = {}
+    for run, ((_, event_at), observations) in runs.items():
+        event = None
+        identities = {(job, sha) for _, _, job, sha in observations}
+        if (cutoff - timedelta(hours=2) <= event_at and len(identities) == 1
+                and all(success for _, success, _, _ in observations)):
+            issues = {issue for issue, _, _, _ in observations}
+            event = {"at": event_at.isoformat().replace("+00:00", "Z"),
+                     "issue": next(iter(issues)) if len(issues) == 1 else None, "result": "passed"}
+        result[str(run)] = event
+    return result
+
+
+def _check_window(cutoff, events, live=False):
+    if live and not events:
+        return None
+    return {"dashboard_tests_success": len(events),
+            "window_start_utc": (cutoff - timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
+            "window_end_utc": cutoff.isoformat().replace("+00:00", "Z"),
+            "events": events,
+            "coverage": ("Recorded, verified Dashboard PR checks and available timestamped CI history; "
+                         "coverage may be partial." if live else
+                         "deduplicated timestamped dashboard-tests successes from existing issue CI histories")}
+
+
+def _historical_context(cutoff, live_records=None, coordinator=None):
     """Read bounded, time-stamped queue, hold, CI and capacity records."""
     def parse(value):
         try: return datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else None
         except ValueError: return None
     root = Path(STATE)
-    try:
-        with (root / "coordinator.json").open() as handle: state = json.load(handle)
-    except (OSError, ValueError): return {"queue": None, "holds": None, "checks": None, "capacity": None, "release": None}
+    if live_records is not None:
+        state = coordinator
+    else:
+        try:
+            with (root / "coordinator.json").open() as handle: state = json.load(handle)
+        except (OSError, ValueError): state = None
+    current_checks = _live_ci_receipts(live_records, cutoff) if live_records is not None else {}
+    if not isinstance(state, dict):
+        events = sorted((event for event in current_checks.values() if event), key=lambda event: event["at"])
+        return {"queue": None, "holds": None,
+                "checks": _check_window(cutoff, events, live=True), "capacity": None, "release": None}
     queue_at = parse(state.get("last_queue_poll_at"))
     queue = None
     unclaimed = state.get("queue", {}).get("dashboard", {}).get("unclaimed")
@@ -300,12 +413,15 @@ def _historical_context(cutoff):
         if started and started <= cutoff and (ended is None or ended > cutoff):
             holds.append({"issue": number, "kind": "release hold" if number == 5 else "integration hold", "since": started.isoformat().replace("+00:00", "Z")})
     sources = []
-    for number in (4, 5, 6, 20):
+    for number in ((4, 5, 6, 20) if live_records is None else live_records):
         record = issues.get(f"allen141/Codex-orchestration#{number}")
         if isinstance(record, dict): sources.append((number, record))
-        try:
-            with (root / f"codex_orchestration-{number}.json").open() as handle: sources.append((number, json.load(handle)))
-        except (OSError, ValueError): pass
+        if live_records is not None:
+            sources.append((number, live_records[number]))
+        else:
+            try:
+                with (root / f"codex_orchestration-{number}.json").open() as handle: sources.append((number, json.load(handle)))
+            except (OSError, ValueError): pass
 
     lower = cutoff - timedelta(hours=2)
     checks = {}
@@ -328,7 +444,12 @@ def _historical_context(cutoff):
             if isinstance(value, dict):
                 verified = parse(value.get("verified_at"))
                 jobs = value.get("jobs")
-                if verified and lower <= verified <= cutoff and isinstance(jobs, list):
+                # The current receipt format is validated above, including its
+                # enclosing claim identity and observation. It must not fall
+                # through to the old replay CI history reader.
+                current_format = any(key in value for key in ("run_attempt", "head_branch", "identity"))
+                if (verified and lower <= verified <= cutoff and isinstance(jobs, list)
+                        and (live_records is None or not current_format)):
                     for job in jobs:
                         if not isinstance(job, dict) or job.get("name") != "dashboard-tests" or job.get("status") != "completed" or job.get("conclusion") != "success": continue
                         run = value.get("run_id") or value.get("id") or value.get("head_sha") or "unknown"
@@ -354,7 +475,7 @@ def _historical_context(cutoff):
     # The event ledger is optional and read line-by-line. Only the native usage
     # sample object is extracted; each request retains samples no later than its
     # fixed replay cutoff and returns only the latest eligible observation.
-    for record_path in filter(None, os.getenv("HISTORICAL_ORCHESTRATION_RECORDS", "").split(os.pathsep)):
+    for record_path in (() if live_records is not None else filter(None, os.getenv("HISTORICAL_ORCHESTRATION_RECORDS", "").split(os.pathsep))):
         try:
             with open(record_path) as handle:
                 for line in handle:
@@ -362,6 +483,9 @@ def _historical_context(cutoff):
                     except (TypeError, ValueError): continue
                     if isinstance(event, dict): add_usage_sample(event.get("capacity"))
         except (OSError, ValueError): continue
+    if live_records is not None:
+        checks = {signature: event for signature, event in checks.items() if signature[0] not in current_checks}
+        checks.update({(run,): event for run, event in current_checks.items() if event})
     check_events = sorted(checks.values(), key=lambda event: event["at"])
     latest_usage = max(usage_samples.values(), key=lambda sample: sample["observed_at"]) if usage_samples else None
     if latest_usage:
@@ -372,15 +496,30 @@ def _historical_context(cutoff):
         "forward_release": ({"status": "authorized" if forward_authorization["authorized"] else "held", "observed_at": forward_authorization["at"].isoformat().replace("+00:00", "Z")} if forward_authorization else ({"status": "held", "observed_at": next((h["since"] for h in holds or [] if h["issue"] == 5), None)} if holds is not None and any(h["issue"] == 5 for h in holds) else ({"status": "no_release_hold_recorded", "observed_at": None} if holds is not None else None))),
         "history_delivery": ({"status": "delivered" if history_delivery["delivered"] else "undelivered", "observed_at": history_delivery["at"].isoformat().replace("+00:00", "Z")} if history_delivery else {"status": "not_recorded_by_cutoff", "observed_at": None}),
     }
+    if live_records is not None:
+        roadmap = state.get("dashboard_release", {})
+        stamp = parse(roadmap.get("updated_at"))
+        if stamp and stamp.tzinfo is not None and stamp <= cutoff:
+            blockers = roadmap.get("blockers")
+            holds = [{"issue": int(number), "kind": "blocked", "since": stamp.isoformat()}
+                     for number in blockers if isinstance(number, str) and number.isdecimal()] if isinstance(blockers, dict) else None
+            release = {"forward_release": {"status": "held", "observed_at": stamp.isoformat()}}
+            if not roadmap.get("promotion_hold"):
+                release = None
+        else:
+            holds = release = None
+        # Existing historical queue is a dated snapshot. Do not infer a live queue
+        # or successful release from absent or incomplete current policy records.
     return {"queue": queue, "holds": holds, "release": release,
-            "checks": {"dashboard_tests_success": len(check_events), "window_start_utc": lower.isoformat().replace("+00:00", "Z"), "window_end_utc": cutoff.isoformat().replace("+00:00", "Z"), "events": check_events, "coverage": "deduplicated timestamped dashboard-tests successes from existing issue CI histories"},
+            "checks": _check_window(cutoff, check_events, live=live_records is not None),
             "capacity": {"weekly": latest_usage, "five_hour": None, "coverage": "weekly value uses latest native account sample at or before cutoff; five-hour utilization was not reported"}}
 
-def _historical_activity(history, thread_ids, cutoff_ms):
+def _historical_activity(history, thread_ids, cutoff_ms, keys=None, lower_ms=0):
     labels = (("backup", "Backup check"), ("sqlite", "SQLite check"), ("rollback", "Rollback operation"), ("pytest", "Test run"), ("unittest", "Test run"), ("npm test", "Test run"))
     events = []
     for index, thread_id in enumerate(thread_ids):
-        for at_ms, completed_at_ms, item_json in history.execute("SELECT created_at_ms,completed_at_ms,item_json FROM thread_items WHERE thread_id=? AND item_type='commandExecution' AND created_at_ms<=? ORDER BY created_at_ms DESC LIMIT 120", (thread_id, cutoff_ms)):
+        key = keys[thread_id] if keys is not None else f"session-{index + 1}"
+        for at_ms, completed_at_ms, item_json in history.execute("SELECT created_at_ms,completed_at_ms,item_json FROM thread_items WHERE thread_id=? AND item_type='commandExecution' AND created_at_ms BETWEEN ? AND ? ORDER BY created_at_ms DESC LIMIT 120", (thread_id, lower_ms, cutoff_ms)):
             try: item = json.loads(item_json)
             except (TypeError, ValueError): continue
             command = item.get("command", "")
@@ -391,12 +530,165 @@ def _historical_activity(history, thread_ids, cutoff_ms):
             # The stored item may contain the final result of a command that
             # was still running at the selected replay time.
             code = item.get("exitCode") if completed_at_ms is not None and completed_at_ms <= cutoff_ms else None
-            events.append({"session": f"session-{index + 1}", "at": datetime.fromtimestamp(at_ms/1000, timezone.utc).isoformat().replace("+00:00", "Z"), "operation": label, "result": "passed" if code == 0 else "failed" if isinstance(code, int) else "unconfirmed"})
+            events.append({"session": key, "at": datetime.fromtimestamp(at_ms/1000, timezone.utc).isoformat().replace("+00:00", "Z"), "operation": label, "result": "passed" if code == 0 else "failed" if isinstance(code, int) else "unconfirmed"})
     unique = {(e["session"], e["at"], e["operation"]): e for e in events}
     return sorted(unique.values(), key=lambda e: e["at"])[-6:]
 
+def _codex_paths():
+    codex_home = Path(os.getenv("CODEX_HOME", str(Path.home() / ".codex")))
+    state_path = Path(os.getenv("CODEX_STATE_DB", str(codex_home / "state_5.sqlite")))
+    history_path = Path(os.getenv("CODEX_HISTORY_DB", str(codex_home / "thread_history_1.sqlite")))
+    return state_path, history_path
+
+
+def _source_connection(path):
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+
+
+def _timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return result.astimezone(timezone.utc) if result.tzinfo is not None else None
+    except ValueError:
+        return None
+
+
+def _live_launches(claims, cutoff):
+    """Latest explicit App launch(s) per thread, with same-turn terminal evidence."""
+    launches = {}
+
+    def walk(value):
+        if isinstance(value, dict):
+            receipt = value.get("launch_receipt")
+            tid, turn = value.get("thread_id"), value.get("turn_id")
+            if isinstance(receipt, dict) and isinstance(tid, str) and isinstance(turn, str):
+                started = _timestamp(receipt.get("at"))
+                if (tid and turn and receipt.get("thread_id") == tid and receipt.get("turn_id") == turn
+                        and receipt.get("status") == "inProgress" and started and started <= cutoff):
+                    completed = _timestamp(value.get("completed_at"))
+                    terminal = (value.get("app_turn_status") in ("completed", "failed", "interrupted")
+                                and completed is not None and started <= completed <= cutoff)
+                    turns = launches.setdefault(tid, {})
+                    previous = turns.get(turn)
+                    turns[turn] = (min(started, previous[0]) if previous else started,
+                                   terminal or bool(previous and previous[1]))
+            for child in value.values():
+                walk(child)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child)
+
+    for claim in claims:
+        walk(claim)
+    latest = {}
+    for tid, turns in launches.items():
+        last = max(started for started, _ in turns.values())
+        latest[tid] = [(turn, started, terminal) for turn, (started, terminal) in turns.items()
+                       if started == last]
+    return latest
+
+
+def _live_turn_gap(history, tid, latest, receipts, cutoff_s):
+    """Check whether an eligible App receipt disagrees with readable history."""
+    for turn, observed, terminal in receipts:
+        if latest and turn == latest[0]:
+            # Explicit native completion supersedes a possibly stale start
+            # receipt. A terminal App receipt contradicts a native open turn.
+            if terminal and (latest[2] is None or latest[2] > cutoff_s):
+                return "App completion and native turn history disagree."
+            continue
+        if latest:
+            # A recorded later turn supersedes an earlier launch, including
+            # multiple turns within the same second when ordinals are known.
+            earlier = history.execute(
+                "SELECT started_at,rollout_ordinal FROM thread_turns WHERE thread_id=? "
+                "AND turn_id=? AND started_at IS NOT NULL AND started_at<=?",
+                (tid, turn, cutoff_s),
+            ).fetchone()
+            if earlier and (earlier[0] < latest[1] or
+                            (earlier[0] == latest[1] and earlier[1] is not None and latest[4] is not None
+                             and earlier[1] < latest[4])):
+                continue
+            if not earlier and latest[1] > int(observed.timestamp()):
+                continue
+        # The latest App launch itself is absent from the eligible history.
+        # A same-turn terminal receipt can establish completion of that turn;
+        # it cannot settle a conflicting open native turn.
+        if not terminal or (latest and (latest[2] is None or latest[2] > cutoff_s)):
+            return "Native turn history is incomplete for a recorded App launch."
+    return None
+
+
+def _overview_row(history, tid, key, cutoff, records=None, live=False, receipts=()):
+    cutoff_ms = int(cutoff.timestamp() * 1000)
+    cutoff_s = int(cutoff.timestamp())
+    turn_identity = "turn_id" if live and receipts else "NULL"
+    turn = history.execute(
+        f"SELECT {turn_identity},started_at,completed_at,status,rollout_ordinal FROM thread_turns "
+        "WHERE thread_id=? AND started_at IS NOT NULL AND started_at<=? "
+        "ORDER BY started_at DESC,rollout_ordinal DESC LIMIT 1", (tid, cutoff_s)
+    ).fetchone()
+    gap = _live_turn_gap(history, tid, turn, receipts, cutoff_s) if live else None
+    started, completed, status = turn[1:4] if turn else (None, None, None)
+    closed = completed is not None and completed <= cutoff_s
+    if live and closed and status == "inProgress":
+        gap = "Native turn status and completion timestamp disagree."
+    if not gap and (not turn or closed):
+        return None
+    if live and not gap and status != "inProgress":
+        gap = "Native turn status is unconfirmed."
+    uncertain = bool(gap)
+    safe_item = history.execute(
+        "SELECT max(created_at_ms) FROM thread_items WHERE thread_id=? "
+        "AND created_at_ms<=? AND item_type IN ('userMessage','agentMessage','commandExecution','mcpToolCall')",
+        (tid, cutoff_ms)
+    ).fetchone()[0]
+    count = history.execute(
+        "SELECT count(*) FROM thread_turns WHERE thread_id=? AND started_at IS NOT NULL AND started_at<=?",
+        (tid, cutoff_s)
+    ).fetchone()[0]
+    role, issue = _historical_assignment(tid, cutoff, records)
+    labels = {"coordinator": "Coordinator", "implementation": "Worker",
+              "independent_review": "Independent reviewer", "interactive": "Interactive chat"}
+    if live:
+        labels.update({"verification": "Verification worker", "release_operator": "Release operator"})
+    role_label = labels.get(role)
+    row = {"key": key, "label": role_label or "Role unavailable", "issue": issue,
+            "source": "Codex", "status": (
+                "Unconfirmed" if uncertain else "Active" if live else "active at cutoff"
+            ), "last_event_utc": datetime.fromtimestamp(safe_item/1000, timezone.utc).isoformat().replace("+00:00", "Z") if safe_item else None,
+            "elapsed_seconds": None if uncertain else max(0, cutoff_s - started), "turn_count": count,
+            "delegated": role == "implementation" if role_label is not None else None}
+    if gap:
+        row["coverage"] = gap
+    return row
+
+
+def _worker_count(rows):
+    return None if any(r["delegated"] is None for r in rows) else sum(r["delegated"] for r in rows)
+
+
 @app.get("/health")
 def health():
+    if os.getenv("LIVE_OVERVIEW") == "1":
+        try:
+            snapshot = _cached_live_snapshot()
+            if snapshot["open_count"] is None:
+                return JSONResponse({"status": "degraded", "at": snapshot["cutoff_utc"],
+                                     "reason": "Session coverage incomplete"}, status_code=503)
+            return {"status": "ok", "at": snapshot["cutoff_utc"]}
+        except HTTPException:
+            return JSONResponse({"status": "degraded", "at": now()}, status_code=503)
+    if _direct_mode():
+        try:
+            with closing(_source_connection(_codex_paths()[0])) as state, closing(_source_connection(_codex_paths()[1])) as history:
+                state.execute("SELECT id FROM threads LIMIT 1").fetchone()
+                history.execute("SELECT thread_id FROM thread_turns LIMIT 1").fetchone()
+            return {"status": "ok", "at": now()}
+        except sqlite3.Error:
+            return JSONResponse({"status": "degraded", "at": now()}, status_code=503)
     try:
         rows = query("SELECT count(*) AS n, max(checked) AS checked FROM sources WHERE succeeded IS NOT NULL AND error IS NULL")
         usable = Path(DB).is_file() and bool(rows) and rows[0]["n"] > 0 and rows[0]["checked"] is not None
@@ -411,7 +703,7 @@ def health():
 def historical_overview(step: int = 0, at: Optional[str] = None):
     """Allowlisted, fixed-cutoff preview over selected source threads."""
     from datetime import datetime, timezone
-    if os.getenv("HISTORICAL_PREVIEW") != "1": raise HTTPException(status_code=404, detail="Historical preview is disabled")
+    if not _direct_mode(): raise HTTPException(status_code=404, detail="Historical preview is disabled")
     cutoffs = ["2026-12-20T20:24:30Z", "2026-12-20T23:49:30Z", "2026-12-20T23:58:30Z", "2026-12-21T00:03:00Z"]
     if at is None:
         if step < 0 or step >= len(cutoffs): raise HTTPException(status_code=404, detail="Unknown checkpoint")
@@ -424,41 +716,156 @@ def historical_overview(step: int = 0, at: Optional[str] = None):
         if requested_cutoff.tzinfo is None or requested_cutoff.utcoffset() != timezone.utc.utcoffset(requested_cutoff) or not lower_bound <= requested_cutoff <= upper_bound:
             raise HTTPException(status_code=404, detail="Historical time is outside the approved replay range")
         cutoff_text = requested_cutoff.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-    codex_home = Path(os.getenv("CODEX_HOME", str(Path.home() / ".codex")))
-    state_path = Path(os.getenv("CODEX_STATE_DB", str(codex_home / "state_5.sqlite")))
-    history_path = Path(os.getenv("CODEX_HISTORY_DB", str(codex_home / "thread_history_1.sqlite")))
+    state_path, history_path = _codex_paths()
     if not state_path.is_file() or not history_path.is_file(): raise HTTPException(status_code=503, detail="Historical source unavailable")
-    cutoff = datetime.fromisoformat(cutoff_text.replace("Z", "+00:00")); cutoff_ms=int(cutoff.timestamp()*1000); cutoff_s=int(cutoff.timestamp())
+    cutoff = datetime.fromisoformat(cutoff_text.replace("Z", "+00:00")); cutoff_ms=int(cutoff.timestamp()*1000)
     threads = [value.strip() for value in os.getenv("HISTORICAL_THREAD_IDS", "").split(",") if value.strip()]
     if len(threads) != 4: raise HTTPException(status_code=503, detail="Historical source scope unavailable")
     try:
-        state=sqlite3.connect("file:"+str(state_path)+"?mode=ro",uri=True,timeout=1); history=sqlite3.connect("file:"+str(history_path)+"?mode=ro",uri=True,timeout=1)
-        try:
+        with closing(_source_connection(state_path)) as state, closing(_source_connection(history_path)) as history:
             rows=[]
             for i,tid in enumerate(threads):
                 meta=state.execute("SELECT created_at_ms,model,reasoning_effort,source FROM threads WHERE id=?",(tid,)).fetchone()
                 if not meta or (meta[0] is not None and meta[0]>cutoff_ms): continue
-                turns=history.execute("SELECT started_at,completed_at,status FROM thread_turns WHERE thread_id=? AND started_at IS NOT NULL AND started_at<=? ORDER BY started_at,rollout_ordinal",(tid,cutoff_s)).fetchall()
-                if not turns: continue
-                last=turns[-1]; opened=last[1] is None or last[1]>cutoff_s
-                if not opened: continue
-                safe_item=history.execute("SELECT max(created_at_ms) FROM thread_items WHERE thread_id=? AND created_at_ms<=? AND item_type IN ('userMessage','agentMessage','commandExecution','mcpToolCall')",(tid,cutoff_ms)).fetchone()[0]
-                elapsed=max(0,(cutoff_s-last[0]) if opened else ((last[1] or last[0])-last[0]))
-                role,issue=_historical_assignment(tid,cutoff)
-                role_label = {
-                    "coordinator": "Coordinator",
-                    "implementation": "Worker",
-                    "independent_review": "Independent reviewer",
-                    "interactive": "Interactive chat",
-                }.get(role)
-                delegated = role == "implementation" if role_label is not None else None
-                rows.append({"key":f"session-{i+1}","label":role_label or "Role unavailable","issue":issue,"source":meta[3] or "Codex","status":"active at cutoff","last_event_utc":datetime.fromtimestamp(safe_item/1000,timezone.utc).isoformat().replace("+00:00","Z") if safe_item else None,"elapsed_seconds":elapsed,"turn_count":len(turns),"delegated":delegated})
-            # A total is known only if every active session is classified.
-            # An empty active set still has a measured worker count of zero.
-            delegated_count = None if any(r["delegated"] is None for r in rows) else sum(r["delegated"] for r in rows)
+                row = _overview_row(history, tid, f"session-{i+1}", cutoff)
+                if row:
+                    # Historical response compatibility for explicitly scoped sources.
+                    row["source"] = meta[3] or "Codex"
+                    rows.append(row)
+            delegated_count = _worker_count(rows)
             return {"checkpoint":step if at is None else None,"cutoff_utc":cutoff_text,"sessions":rows,"open_count":len(rows),"delegated_count":delegated_count,"activity":_historical_activity(history,threads,cutoff_ms),"context":_historical_context(cutoff),"source":"Codex SQLite and time-bounded orchestration records"}
-        finally: history.close(); state.close()
     except sqlite3.Error as exc: raise HTTPException(status_code=503,detail="Historical source unavailable") from exc
+
+LIVE_CACHE_SECONDS = 5
+LIVE_MAX_THREADS = 512
+LIVE_CACHE_LOCK = threading.Lock()
+_live_cache = None
+
+
+def _live_records():
+    root = Path(STATE)
+    # Read only registered dashboard claim files; never scan chats or artifacts.
+    result = {}
+    for path in sorted(root.glob("codex_orchestration-*.json"))[:512]:
+        try:
+            issue = int(path.stem.rsplit("-", 1)[1])
+            with path.open() as handle:
+                value = json.load(handle)
+            if isinstance(value, dict):
+                result[issue] = value
+        except (OSError, ValueError):
+            continue
+    return result
+
+
+def _missing_live_state(state, history, visible, launches, cutoff_s):
+    """Detect corroborated open turns missing from the state projection.
+
+    Only check identities from eligible, bound App launch receipts. A state
+    row explicitly outside the visible scope is excluded, even if history
+    retains its open turn. Missing state metadata cannot establish visibility.
+    """
+    for tid, receipts in launches.items():
+        if tid in visible or state.execute("SELECT 1 FROM threads WHERE id=?", (tid,)).fetchone():
+            continue
+        latest = history.execute(
+            "SELECT turn_id,completed_at,status FROM thread_turns "
+            "WHERE thread_id=? AND started_at IS NOT NULL AND started_at<=? "
+            "ORDER BY started_at DESC,rollout_ordinal DESC LIMIT 1",
+            (tid, cutoff_s),
+        ).fetchone()
+        if not latest or not any(turn == latest[0] for turn, _, _ in receipts):
+            # A stale/unmatched receipt alone is insufficient to establish
+            # an open native turn outside the known visible state scope.
+            continue
+        completed, status = latest[1:]
+        if completed is None or completed > cutoff_s or status == "inProgress":
+            return True
+    return False
+
+
+def _live_overview(cutoff):
+    state_path, history_path = _codex_paths()
+    claims = _live_records()
+    coordinator_records = _read_assignment_records([Path(STATE) / "coordinator.json"])
+    coordinator = coordinator_records[0] if coordinator_records else None
+    records = list(claims.values()) + coordinator_records
+    launches = _live_launches(claims.values(), cutoff)
+    try:
+        context = _historical_context(cutoff, live_records=claims, coordinator=coordinator)
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        events = sorted((event for event in _live_ci_receipts(claims, cutoff).values() if event),
+                        key=lambda event: event["at"])
+        context = {"queue": None, "holds": None, "checks": _check_window(cutoff, events, live=True),
+                   "capacity": None, "release": None}
+    # The current roadmap stores an explicit supervisor identifier on claims.
+    # Only timestamped links qualify, using the same resolver as replay.
+    for claim in claims.values():
+        supervisor = claim.get("supervisor_thread_id")
+        observed = claim.get("started_at") or claim.get("requested_at")
+        if supervisor and observed:
+            records.append({"thread_id": supervisor, "role": "coordinator", "at": observed})
+    cutoff_ms = int(cutoff.timestamp() * 1000)
+    with closing(_source_connection(state_path)) as state, closing(_source_connection(history_path)) as history:
+        state.execute("BEGIN")
+        history.execute("BEGIN")
+        # Validate the turn schema even when there are no visible threads or
+        # bound launches to query; an unreadable history is not a known zero.
+        history.execute("SELECT thread_id,started_at,completed_at,status,rollout_ordinal FROM thread_turns LIMIT 0")
+        # App-visible user and agent-created threads. Guardian and nested
+        # subagent sources are excluded before applying the limit or counting.
+        threads = state.execute(
+            "SELECT id FROM threads WHERE archived=0 "
+            "AND coalesce(created_at_ms, created_at*1000)<=? "
+            "AND (thread_source IN ('user','agent_created_thread') "
+            "OR (thread_source IS NULL AND source IN ('vscode','cli','exec'))) "
+            "AND source NOT LIKE '%guardian%' ORDER BY id LIMIT ?",
+            (cutoff_ms, LIVE_MAX_THREADS + 1)
+        ).fetchall()
+        if len(threads) > LIVE_MAX_THREADS:
+            raise sqlite3.OperationalError("Overview scope exceeds bounded read")
+        keys = {tid: "session-" + hashlib.sha256(tid.encode()).hexdigest()[:16] for (tid,) in threads}
+        rows = []
+        for tid, key in keys.items():
+            row = _overview_row(history, tid, key, cutoff, records, live=True, receipts=launches.get(tid, ()))
+            if row:
+                rows.append(row)
+        rows.sort(key=lambda row: (row["last_event_utc"] or "", row["key"]), reverse=True)
+        state_gap = _missing_live_state(state, history, keys, launches, int(cutoff.timestamp()))
+        uncertain = state_gap or any(row["status"] == "Unconfirmed" for row in rows)
+        return {
+            "cutoff_utc": cutoff.isoformat().replace("+00:00", "Z"),
+            "sessions": rows, "open_count": None if uncertain else len(rows),
+            "delegated_count": None if uncertain else _worker_count(rows),
+            "state_coverage_incomplete": state_gap,
+            "activity": _historical_activity(history, list(keys), cutoff_ms, keys, cutoff_ms - 7200000),
+            "context": context,
+            "source": "Codex SQLite and timestamped orchestration records",
+        }
+
+
+def _cached_live_snapshot():
+    global _live_cache
+    # Scope is immutable during normal operation, including all source paths.
+    scope = (*_codex_paths(), STATE)
+    with LIVE_CACHE_LOCK:
+        if _live_cache and _live_cache[0] == scope and time.monotonic() < _live_cache[1]:
+            return _live_cache[2]
+        try:
+            result = _live_overview(datetime.now(timezone.utc))
+        except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
+            _live_cache = None
+            raise HTTPException(status_code=503, detail="Live source unavailable") from None
+        _live_cache = (scope, time.monotonic() + LIVE_CACHE_SECONDS, result)
+        return result
+
+
+@app.get("/api/live/overview")
+def live_overview():
+    if os.getenv("LIVE_OVERVIEW") != "1":
+        raise HTTPException(status_code=404, detail="Live Overview is disabled")
+    return JSONResponse(_cached_live_snapshot(), headers={"Cache-Control": "no-store"})
+
 
 @app.get("/api/refresh")
 def refresh_status():
@@ -466,7 +873,7 @@ def refresh_status():
 
 @app.post("/api/refresh")
 def refresh_now():
-    if os.getenv("HISTORICAL_PREVIEW") == "1": raise HTTPException(status_code=404, detail="Refresh is disabled in historical preview")
+    if _direct_mode(): raise HTTPException(status_code=404, detail="Refresh is disabled in direct Overview mode")
     threading.Thread(target=collect, daemon=True).start()
     if GITHUB_REPOS: threading.Thread(target=collect_github, daemon=True).start()
     return dict(refresh)
