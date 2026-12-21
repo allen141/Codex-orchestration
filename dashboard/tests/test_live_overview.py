@@ -1,9 +1,10 @@
 import asyncio
+import copy
 import json
 import sqlite3
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -97,6 +98,180 @@ class LiveOverviewTests(unittest.TestCase):
         result = self.read()
         self.assertIsNone(result["open_count"])
         self.assertEqual(result["sessions"][0]["status"], "Unconfirmed")
+
+    def launch_claim(self, *, turn="turn", at="2026-12-21T11:59:55Z", terminal=None):
+        claim = {
+            "thread_id": "fixture-worker", "turn_id": turn, "issue": 1,
+            "role": "implementation", "started_at": at,
+            "app_turn_status": "completed" if terminal else "inProgress",
+            "launch_receipt": {"thread_id": "fixture-worker", "turn_id": turn,
+                               "status": "inProgress", "at": at},
+        }
+        if terminal:
+            claim["completed_at"] = terminal
+        return claim
+
+    def write_claim(self, claim):
+        (self.root / "codex_orchestration-1.json").write_text(json.dumps(claim))
+
+    def test_readable_history_missing_known_launch_and_recovery(self):
+        self.assertEqual(self.read()["open_count"], 0)
+        claim = self.launch_claim()
+        self.write_claim(claim)
+        missing = self.read()
+        self.assertIsNone(missing["open_count"])
+        self.assertIsNone(missing["delegated_count"])
+        self.assertEqual(len(missing["sessions"]), 1)
+        row = missing["sessions"][0]
+        self.assertEqual(row["status"], "Unconfirmed")
+        self.assertIn("incomplete", row["coverage"])
+        self.assertIsNone(row["elapsed_seconds"])
+        with patch.object(api, "_cached_live_snapshot", return_value=missing):
+            self.assertEqual(api.health().status_code, 503)
+        self.start("fixture-reviewer")
+        partial = self.read()
+        self.assertIsNone(partial["open_count"])
+        self.assertEqual(sorted(r["status"] for r in partial["sessions"]), ["Active", "Unconfirmed"])
+        self.start("fixture-worker")
+        restored = self.read()
+        self.assertEqual(restored["open_count"], 2)
+        self.assertEqual(next(r["key"] for r in restored["sessions"] if r["label"]=="Worker"),row["key"])
+        with sqlite3.connect(self.history) as db:
+            db.execute("UPDATE thread_turns SET status='completed',completed_at=? WHERE thread_id!='fixture-guardian'",
+                       (self.seconds,))
+        # A stale inProgress launch cannot revive its completed native turn.
+        self.assertEqual(self.read()["open_count"], 0)
+
+    def test_supersession_terminal_conflict_and_future_receipts(self):
+        self.write_claim(self.launch_claim())
+        self.start("fixture-worker", turn="old")
+        with sqlite3.connect(self.history) as db:
+            db.execute("UPDATE thread_turns SET status='completed',completed_at=? WHERE turn_id='old'",
+                       (self.seconds-3,))
+        # Same-second different turn IDs cannot establish supersession without
+        # the receipt's native turn row.
+        self.assertIsNone(self.read()["open_count"])
+        with sqlite3.connect(self.history) as db:
+            db.execute("INSERT INTO thread_turns VALUES (?,?,?,?,?,?)",
+                       ("fixture-worker","new",self.seconds-2,None,"inProgress",2))
+        self.assertEqual(self.read()["open_count"], 1)
+        self.start("fixture-worker",turn="turn",ordinal=1)
+        self.assertEqual(self.read()["open_count"], 1)
+        self.write_claim(self.launch_claim(turn="new", at="2026-12-21T11:59:58Z",
+                                           terminal="2026-12-21T12:00:00Z"))
+        self.assertIsNone(self.read()["open_count"])
+        self.assertIn("disagree", self.read()["sessions"][0]["coverage"])
+        with sqlite3.connect(self.history) as db:
+            db.execute("UPDATE thread_turns SET completed_at=?,status='completed' WHERE turn_id='new'", (self.seconds,))
+        self.assertEqual(self.read()["open_count"], 0)
+        self.write_claim(self.launch_claim(turn="future",at="2026-12-21T12:00:01Z"))
+        self.assertEqual(self.read()["open_count"], 0)
+        self.write_claim(self.launch_claim(turn="missing", at="2026-12-21T11:59:59Z",
+                                           terminal="2026-12-21T12:00:01Z"))
+        self.assertIsNone(self.read()["open_count"])
+        self.write_claim(self.launch_claim(turn="missing", at="2026-12-21T11:59:59Z",
+                                           terminal="2026-12-21T12:00:00Z"))
+        self.assertEqual(self.read()["open_count"], 0)
+        self.write_claim(self.launch_claim(turn="missing", at="2026-12-21T11:59:59Z"))
+        with sqlite3.connect(self.state) as db:
+            db.execute("UPDATE threads SET archived=1 WHERE id='fixture-worker'")
+        self.assertEqual(self.read()["open_count"], 0)
+
+    def test_launch_binding_and_nested_repair_do_not_create_phantom_worker(self):
+        original = self.launch_claim(terminal="2026-12-21T11:59:58Z")
+        newer = self.launch_claim(turn="repair", at="2026-12-21T11:59:59Z")
+        original["repair_intent"] = newer
+        original["duplicate"] = copy.deepcopy(newer)
+        self.write_claim(original)
+        self.assertEqual(len(self.read()["sessions"]), 1)
+        self.assertIsNone(self.read()["open_count"])
+        newer["launch_receipt"]["turn_id"] = "unrelated"
+        original["duplicate"]["launch_receipt"]["thread_id"] = "fixture-guardian"
+        self.write_claim(original)
+        self.assertEqual(self.read()["open_count"], 0)
+        # A valid Guardian receipt cannot introduce an excluded source row.
+        guardian = self.launch_claim()
+        guardian["thread_id"] = guardian["launch_receipt"]["thread_id"] = "fixture-guardian"
+        self.write_claim(guardian)
+        self.assertEqual(self.read()["open_count"], 0)
+
+    def ci_claim(self):
+        sha = "a" * 40
+        return {
+            "repository":"allen141/Codex-orchestration", "issue":1, "sha":sha,
+            "branch":"codex/fixture", "pr_number":1, "updated_at":"2026-12-21T11:30:00Z",
+            "ci":{"repo":"allen141/Codex-orchestration", "head_sha":sha, "head_branch":"codex/fixture",
+                  "name":"Dashboard", "path":".github/workflows/dashboard.yml", "event":"pull_request",
+                  "id":101, "run_attempt":1, "identity":True, "pass":True, "linked":[1],
+                  "status":"completed", "conclusion":"success", "updated_at":"2026-12-21T10:00:00Z",
+                  "jobs":[{"name":"dashboard-tests", "id":201, "run_id":101, "run_attempt":1,
+                           "head_sha":sha, "status":"completed", "conclusion":"success"}]},
+        }
+
+    def test_current_verified_ci_receipt_cutoffs_and_historical_exclusion(self):
+        claim = self.ci_claim()
+        self.write_claim(claim)
+        result = self.read()["context"]["checks"]
+        self.assertEqual(result["dashboard_tests_success"],1)
+        self.assertEqual(result["events"],[{"at":"2026-12-21T10:00:00Z","issue":1,"result":"passed"}])
+        self.assertIn("partial", result["coverage"])
+        # The result is eligible only after the enclosing observed snapshot,
+        # and leaves the two-hour window immediately after its inclusive edge.
+        self.assertIsNone(api._live_ci_receipts({1:claim},self.cutoff-timedelta(minutes=31)).get("101"))
+        self.assertIsNone(api._live_ci_receipts({1:claim},self.cutoff+timedelta(microseconds=1))["101"])
+        self.assertIsNotNone(api._live_ci_receipts({1:claim},self.cutoff-timedelta(minutes=30))["101"])
+        (self.root / "coordinator.json").write_text("{}")
+        (self.root / "codex_orchestration-5.json").write_text(json.dumps(claim))
+        historical = api._historical_context(self.cutoff)
+        self.assertEqual(historical["checks"]["dashboard_tests_success"],0)
+
+    def test_current_receipt_requires_exact_identity_and_success(self):
+        for key,value in [
+            ("head_sha","b"*40),("repo","example/other"),("head_branch","other"),
+            ("path","other.yml"),("identity",False),("pass",False),
+            ("conclusion","failure"),("status","in_progress"),("run_attempt",2),
+            ("updated_at","2026-12-21T12:00:01Z"),("linked",[9]),
+        ]:
+            with self.subTest(key=key):
+                claim = self.ci_claim()
+                claim["ci"][key] = value
+                self.write_claim(claim)
+                self.assertIsNone(self.read()["context"]["checks"])
+        for key,value in [
+            ("status","queued"),("conclusion","skipped"),("head_sha","b"*40),
+            ("run_attempt",2),("run_id",999),("name","dashboard-image"),
+        ]:
+            with self.subTest(job=key):
+                claim = self.ci_claim()
+                claim["ci"]["jobs"][0][key]=value
+                self.write_claim(claim)
+                self.assertIsNone(self.read()["context"]["checks"])
+
+    def test_ci_deduplicates_copies_and_replaced_attempts(self):
+        first = self.ci_claim()
+        second = copy.deepcopy(first)
+        second["issue"] = 2
+        second["ci"]["jobs"].append(copy.deepcopy(second["ci"]["jobs"][0]))
+        events = api._live_ci_receipts({1:first,2:second}, self.cutoff)
+        self.assertEqual(len(events),1)
+        self.assertIsNone(events["101"]["issue"])
+        # Conflicting job identities in the same run attempt are not a
+        # deduplicated successful check.
+        second["ci"]["jobs"] = [dict(second["ci"]["jobs"][0], id=999)]
+        self.assertIsNone(api._live_ci_receipts({1:first,2:second}, self.cutoff)["101"])
+        second["ci"]["jobs"] = [copy.deepcopy(first["ci"]["jobs"][0])]
+        second["ci"]["updated_at"] = "2026-12-21T11:00:00+01:00"
+        self.assertEqual(api._live_ci_receipts({1:first,2:second}, self.cutoff)["101"]["at"],
+                         "2026-12-21T10:00:00Z")
+        second["ci"]["run_attempt"] = 2
+        for job in second["ci"]["jobs"]:
+            job["run_attempt"]=2
+            job["id"]=202
+        second["ci"]["updated_at"]="2026-12-21T10:30:00Z"
+        events = api._live_ci_receipts({1:first,2:second}, self.cutoff)
+        self.assertEqual(events["101"]["at"],"2026-12-21T10:30:00Z")
+        second["ci"]["pass"]=False
+        self.assertIsNone(api._live_ci_receipts({1:first,2:second},self.cutoff)["101"])
 
     def test_cache_expiry_outage_and_direct_mode_never_initializes_legacy(self):
         read = api._live_overview
