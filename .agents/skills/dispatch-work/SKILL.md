@@ -40,6 +40,8 @@ Record model, effort, rationale and available usage evidence per turn. Favor tot
 
 ## Worker instructions
 
+Begin each assignment by explicitly naming the recipient as the assigned implementer or independent reviewer. Supply the issue claim path, worker thread ID, coordinator thread ID, role, model, effort and worktree. State that the worker performs its technical assignment directly and cannot delegate further. Reconfirm this identity on resumption. When an ownership checkpoint conflicts with an existing claim, verify App metadata and route clarification to the same owner without assigning a duplicate.
+
 Include these instructions in every implementation and repair assignment.
 
 - Preflight the project's CI-compatible toolchain, locked dependencies, fixtures, test commands and any browser or design assets before editing. Use an isolated environment or approved container. Recover routine setup failures locally. Report unavailable prerequisites with evidence and continue independent checks.
