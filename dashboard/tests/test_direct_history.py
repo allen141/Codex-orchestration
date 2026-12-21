@@ -56,10 +56,15 @@ class DirectHistoryTests(unittest.TestCase):
                                               "pr": {"number": 8, "target": "main", "repo": REPO, "head": HEAD,
                                                      "merged": True, "merged_at": LATER, "merge_commit_sha": MERGE}},
                            "post_merge_ci": {**ci(MERGE, 102, "push"), "verified_at": LATER, "updated_at": LATER},
-                           "verification": {"role": "verification", "thread_id": "verify", "turn_id": "verify-turn",
+                           "verification": {"repository": REPO, "issue": 5, "revision": 2, "pr": 8,
+                                            "role": "verification", "thread_id": "verify", "turn_id": "verify-turn",
                                             "sha": MERGE, "verdict": "pass", "completed_at": LATER},
-                           "last_checkpoint": {"role": "verification", "thread_id": "verify", "turn_id": "verify-turn",
+                           "last_checkpoint": {"repository": REPO, "issue": 5, "revision": 2, "pr": 8,
+                                               "role": "verification", "thread_id": "verify", "turn_id": "verify-turn",
                                                "sha": MERGE, "verdict": "pass", "verified_at": LATER,
+                                               "evidence_complete": True,
+                                               "gates": dict.fromkeys(("acceptance", "safety", "privacy", "runtime",
+                                                                      "merge_identity", "image_verified"), True),
                                                "status": "verification_result"}, "deployment_status": "held_for_38"})
 
     def test_merge_requires_independent_evidence_and_cutoff(self):
@@ -107,14 +112,25 @@ class DirectHistoryTests(unittest.TestCase):
                                            "release_held": True, "forward_deployment_authorized": False, "at": CUTOFF}
         self.assertEqual(self.snapshot()["rows"][0]["status"], "Rollback recorded · unverified")
         self.assertEqual(self.snapshot(LATER)["rows"][0]["status"], "Verified merge")
+        image = "ghcr.io/allen141/codex-dashboard@sha256:" + "d" * 64
+        self.claim["rollback_baseline"]["production_image"] = image
         for key, head in (("operator_gates", HEAD), ("independent_gates", MERGE)):
             path = self.root / "controlled-delivery-fixture" / key / "gates.json"
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps({"head": head, "merge_sha": MERGE, "verdict": "APPROVE",
+                                        "protected_image": image,
                                         **dict.fromkeys(("previous_image", "rollback_restored", "health",
                                                          "freshness", "controller_hold", "complete"), "PASS")}))
             self.claim["rollback_baseline"][key] = "/artifacts/" + str(path.relative_to(self.root))
-        self.assertEqual(self.snapshot()["rows"][0]["status"], "Rolled back")
+        row = self.snapshot()["rows"][0]
+        self.assertEqual(row["status"], "Rolled back")
+        restored = row["events"][-1]
+        self.assertFalse(restored["restored_commit_verified"])
+        path = self.root / "controlled-delivery-fixture/independent_gates/gates.json"
+        receipt = json.loads(path.read_text())
+        receipt["protected_image"] = "ghcr.io/allen141/codex-dashboard@sha256:" + "e" * 64
+        path.write_text(json.dumps(receipt))
+        self.assertEqual(self.snapshot()["rows"][0]["status"], "Rollback recorded · unverified")
 
     def test_reported_rollback_and_observed_deployment(self):
         self.merge()
@@ -178,6 +194,133 @@ class DirectHistoryTests(unittest.TestCase):
         invalid = history.history(self.root, self.root, cutoff-timedelta(days=1), cutoff)
         self.assertFalse(invalid["source_available"])
         self.assertTrue(invalid["coverage_incomplete"])
+
+    def test_repair_output_and_processed_time(self):
+        repaired = "d" * 40
+        result = {**self.claim["candidate"], "sha": repaired, "turn_id": "repair-turn",
+                  "pass_number": 1, "observed_at": None}
+        repair = {"role": "implementation", "sha": HEAD, "head_sha": repaired,
+                  "thread_id": "private-worker", "turn_id": "repair-turn", "pr": 8,
+                  "attempt": 2, "pass_number": 1, "status": "candidate", "result": result,
+                  "completed_at": STAMP, "processed_at": LATER}
+        self.claim["repair_history"] = [repair]
+        self.claim["implementation_history"] = [dict(repair)]
+        self.assertFalse(any(row["sha"] == repaired for row in self.snapshot("2026-12-20T21:00:00Z")["rows"]))
+        new = next(row for row in self.snapshot()["rows"] if row["sha"] == repaired)
+        events = [e for e in new["events"] if e["stage"] == "Worker"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual((events[0]["attempt"], events[0]["repair_pass"]), (2, 1))
+        self.assertEqual(events[0]["effective_at"], history.timestamp(STAMP).isoformat())
+        self.assertEqual(events[0]["observed_at"], history.timestamp(LATER).isoformat())
+
+    def test_legacy_alias_and_connector_receipt(self):
+        self.claim["candidate"] = {"role": "implementation", "thread": "private-worker", "turn": "w1",
+                                   "sha": HEAD, "status": "candidate", "pr": 8, "observed_at": STAMP}
+        self.claim["review_history"] = [{"role": "independent_review", "thread": "reviewer",
+                                         "turn": "r1", "pr": 8, "reviewed_sha": HEAD, "verdict": "changes_requested",
+                                         "at": STAMP, "processed_at": LATER}]
+        self.claim["ci"] = {"source": "GitHub connector", "event": "pull_request", "sha": HEAD,
+                            "candidate_sha": HEAD, "pr": 8, "passed": True, "required": ["dashboard-tests"],
+                            "verified_at": LATER, "run": {"id": 10, "name": "Dashboard", "status": "completed",
+                            "conclusion": "success"}, "jobs": [{"id": 12, "name": "dashboard-tests",
+                            "status": "completed", "conclusion": "success"}]}
+        before = self.snapshot("2026-12-20T21:00:00Z")["rows"][0]
+        self.assertNotIn("CI", before["stages"])
+        self.assertNotIn("Review", before["stages"])
+        after = self.snapshot()["rows"][0]
+        self.assertEqual(after["stages"]["CI"], "Passed")
+        self.assertEqual(after["stages"]["Review"], "Changes requested")
+        self.claim["ci"]["candidate_sha"] = MERGE
+        self.assertTrue(self.snapshot()["coverage_incomplete"])
+        self.assertNotIn("CI", self.snapshot()["rows"][0]["stages"])
+
+    def test_review_role_conflicts_and_observation(self):
+        review = self.claim["review_history"][0]
+        review["recorded_at"] = LATER
+        self.assertNotIn("Review", self.snapshot("2026-12-20T21:00:00Z")["rows"][0]["stages"])
+        self.assertEqual(self.snapshot()["rows"][0]["stages"]["Review"], "Approved")
+        review["approved"] = False
+        self.assertEqual(self.snapshot()["rows"][0]["stages"]["Review"], "Unknown")
+        review.pop("approved")
+        review["thread_id"] = "private-worker"
+        self.claim["candidate"]["observed_at"] = LATER
+        review["recorded_at"] = STAMP
+        before = self.snapshot("2026-12-20T21:00:00Z")["rows"]
+        self.assertFalse(any(r["stages"].get("Review") == "Approved" for r in before))
+
+    def test_review_summary_waits_for_bound_assignment_and_conflicts(self):
+        review = self.claim["review_history"][0]
+        review.pop("role")
+        review["reviewer"] = review.pop("thread_id")
+        review["approved"] = True
+        self.claim["reviewer"] = {"role": "independent_review", "thread_id": review["reviewer"],
+                                  "turn_id": review["turn_id"], "pr": 8, "reviewed_sha": HEAD,
+                                  "attempt": 2, "verdict": "approve", "approved": True,
+                                  "completed_at": STAMP, "processed_at": LATER}
+        self.assertNotIn("Review", self.snapshot("2026-12-20T21:00:00Z")["rows"][0]["stages"])
+        self.assertEqual(self.snapshot()["rows"][0]["stages"]["Review"], "Approved")
+        self.claim["reviewer"]["approved"] = False
+        self.assertEqual(self.snapshot()["rows"][0]["stages"]["Review"], "Unknown")
+
+    def test_invalid_verification_and_hold(self):
+        self.merge()
+        self.claim["deployment_status"] = None
+        self.claim["last_checkpoint"]["production_promotion_held"] = True
+        self.claim["last_checkpoint"]["gates"]["safety"] = False
+        row = self.snapshot()["rows"][0]
+        self.assertNotIn("Verification", row["stages"])
+        self.assertNotIn("Release", row["stages"])
+        self.claim["last_checkpoint"]["gates"]["safety"] = True
+        self.claim["last_checkpoint"]["sha"] = HEAD
+        self.assertNotIn("Release", self.snapshot()["rows"][0]["stages"])
+        self.claim["last_checkpoint"]["sha"] = MERGE
+        for record in (self.claim["last_checkpoint"], self.claim["verification"]):
+            record.pop("turn_id")
+        self.assertNotIn("Verification", self.snapshot()["rows"][0]["stages"])
+
+    def test_publication_and_assignment_hold(self):
+        self.merge()
+        fields = {"image_sha": MERGE, "image_run_id": 102, "image_run_attempt": 1,
+                  "image_digest": "sha256:" + "f" * 64, "image_verified": True}
+        self.claim["published_image"] = fields
+        self.claim["last_checkpoint"].update(fields)
+        self.claim.update(production_hold="private hold reason", requested_at=STAMP,
+                          production_authorized_for_assignment=False)
+        before = self.snapshot("2026-12-20T21:00:00Z")["rows"][0]
+        self.assertNotIn("Publication", before["stages"])
+        self.assertEqual(before["stages"]["Production hold"], "Held")
+        after = self.snapshot()["rows"][0]
+        self.assertEqual(after["stages"]["Publication"], "Image verified")
+        self.assertNotIn("private hold reason", json.dumps(after))
+        self.claim["published_image"]["image_run_id"] = 999
+        self.assertNotIn("Publication", self.snapshot()["rows"][0]["stages"])
+
+    def test_owner_override_does_not_approve_acceptance(self):
+        self.merge()
+        self.claim["merge_intent"].update(owner_override=True, acceptance_met=False,
+                                         recorded_at=LATER, review_turn="private-review-turn")
+        self.claim["handoff"] = {"candidate_sha": HEAD, "status": "blocked_owner_decision",
+                                 "independent_turn": "private-review-turn", "owner_verdict": "pending",
+                                 "owner_acceptance": False, "merge": False}
+        before = self.snapshot("2026-12-20T21:00:00Z")["rows"][0]
+        self.assertNotIn("Owner decision", before["stages"])
+        after = self.snapshot()["rows"][0]
+        self.assertEqual(after["stages"]["Merge decision"], "Owner override")
+        self.assertEqual(after["stages"]["Product acceptance"], "Acceptance not met")
+        self.assertEqual(after["stages"]["Owner acceptance"], "Pending")
+
+    def test_pr_amendment_cutoff_and_conflict(self):
+        original = {**self.claim["candidate"], "pr": None}
+        self.claim["worker_history"] = [original]
+        self.claim["candidate"]["recorded_at"] = LATER
+        early = self.snapshot("2026-12-20T21:00:00Z")["rows"]
+        self.assertEqual([r["pr"] for r in early if r["stages"].get("Worker")], [None])
+        later = self.snapshot()["rows"]
+        worker_rows = [r for r in later if r["stages"].get("Worker")]
+        self.assertEqual([(r["pr"], r["stages"]["Worker"]) for r in worker_rows], [(8, "Candidate reported")])
+        original["pr"] = 9
+        later = self.snapshot()["rows"]
+        self.assertEqual([r["stages"]["Worker"] for r in later if "Worker" in r["stages"]], ["Unknown"])
 
     def test_api_preview_precedence(self):
         self.snapshot()

@@ -102,6 +102,62 @@ def event_key(*values):
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:20]
 
 
+def turn_identity(record):
+    """Accept documented aliases only when they agree."""
+    def one(*fields):
+        values = {record.get(field) for field in fields
+                  if isinstance(record.get(field), str) and record[field]}
+        return next(iter(values)) if len(values) == 1 else None
+    return one("thread_id", "thread", "reviewer"), one("turn_id", "turn")
+
+
+def observed_time(record, fallback=None):
+    times = [timestamp(record.get(field)) for field in
+             ("recorded_at", "processed_at", "observed_at")]
+    return max([value for value in times + [fallback] if value], default=None)
+
+
+def record_pr(record):
+    values = {pr_number(record.get(key)) for key in ("pr", "pr_number") if record.get(key) is not None}
+    return next(iter(values)) if len(values) == 1 else None
+
+
+def pass_number(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def image_digest(value):
+    return value if isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value) else None
+
+
+def legacy_ci(ci):
+    """Normalize the connector receipt whose outer scope binds its run/jobs."""
+    run = object_at(ci, "run")
+    if not run:
+        return ci
+    head = sha(ci.get("sha"))
+    if (ci.get("source") != "GitHub connector" or ci.get("event") != "pull_request"
+            or not head or ci.get("candidate_sha") != head or not record_pr(ci)
+            or ci.get("required") != ["dashboard-tests"] or not timestamp(ci.get("verified_at"))
+            or ci.get("passed") is not True or ci.get("status") not in (None, "passed")
+            or run.get("name") != "Dashboard" or not number(run.get("id"))
+            or ci.get("run_url") not in (None, f"https://github.com/{REPO}/actions/runs/{run.get('id')}")):
+        return {}
+    jobs = records_at(ci, "jobs")
+    if any(job.get("run_id", run["id"]) != run["id"] or job.get("head_sha", head) != head for job in jobs):
+        return {}
+    required_jobs = [job for job in jobs if job.get("name") == "dashboard-tests"]
+    if ci.get("job_url") is not None and not any(
+            ci["job_url"] == f"https://github.com/{REPO}/actions/runs/{run['id']}/job/{job.get('id')}"
+            for job in required_jobs):
+        return {}
+    return {**ci, "head_sha": head, "name": run["name"], "id": run["id"],
+            "status": run.get("status"), "conclusion": run.get("conclusion"),
+            "jobs": [{**job, "head_sha": head} for job in jobs],
+            "receipt_only": not bool(timestamp(run.get("updated_at"))),
+            "updated_at": run.get("updated_at")}
+
+
 def ci_result(ci, head, branch, pr, event):
     """Validate exact modern workflow and job identities or the explicit legacy receipt."""
     if (ci.get("name") != "Dashboard" or ci.get("event") != event
@@ -130,27 +186,31 @@ def ci_result(ci, head, branch, pr, event):
     return None
 
 
-def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, native_lookup=None):
+def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, native_lookup=None, gaps=None):
     revision = number(claim.get("revision"))
     if not revision or claim.get("repository") != REPO or claim.get("issue") != issue:
         return []
     seen = {}
-    turn_scopes = defaultdict(set)
     worker_ids = set()
+
+    def gap():
+        if gaps is not None:
+            gaps.append(True)
     candidate = object_at(claim, "candidate")
     intent = object_at(claim, "merge_intent")
     snapshot_at = timestamp(claim.get("updated_at") or claim.get("last_reconciled_at"))
 
     def add(stage, outcome, head, pr, effective, observed, source, *, worker=None, turn=None,
-            attempt=None, run=None, merge=None, restored=None):
+            attempt=None, run=None, merge=None, restored=None, repair_pass=None,
+            digest=None, restored_commit_verified=None):
         if not head or not effective or not observed or not effective <= observed <= cutoff:
             return
         # Private identities remain server-side. A session key can link to Agents
         # without revealing a thread/turn ID; historical scope never expands.
         marker = (worker, turn) if worker and turn else (run, attempt) if run else effective.isoformat()
-        key = event_key(issue, revision, pr, head, stage, marker)
-        if worker and turn:
-            turn_scopes[(stage, worker, turn)].add(key)
+        # The exact role/turn is the identity even when a later receipt supplies
+        # an initially missing PR. Conflicting known values remain unknown.
+        key = event_key(issue, revision, stage, marker) if worker and turn else event_key(issue, revision, pr, head, stage, marker)
         native = None
         if native_lookup and isinstance(worker, str) and isinstance(turn, str) and (not historical or worker in session_keys):
             native = native_lookup(worker, turn)
@@ -161,42 +221,94 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
             "worker": session_keys.get(worker) if historical else
                 ("session-" + hashlib.sha256(worker.encode()).hexdigest()[:16] if isinstance(worker, str) else None),
             "attempt": number(attempt), "run": number(run), "merge_sha": merge, "restored_sha": restored,
-            "native_turn": native,
+            "native_turn": native, "repair_pass": pass_number(repair_pass), "image_digest": digest,
+            "restored_commit_verified": restored_commit_verified,
         }
         previous = seen.get(key)
         if previous is None:
             seen[key] = event
-        elif previous["outcome"] != outcome:
-            seen[key] = {**max((previous, event), key=lambda item: item["observed_at"]), "outcome": "Unknown"}
-        elif event["observed_at"] < previous["observed_at"]:
-            seen[key] = event
+            return
+        conflict = (previous["sha"] != head or
+                    previous["pr"] is not None and pr is not None and previous["pr"] != pr or
+                    previous["outcome"] != outcome or
+                    any(previous[field] is not None and event[field] is not None and previous[field] != event[field]
+                        for field in ("attempt", "repair_pass")))
+        if conflict:
+            gap()
+            seen[key] = {**max((previous, event), key=lambda item: item["observed_at"]),
+                         "outcome": "Unknown", "pr": None if previous["pr"] != pr else pr}
+            return
+        earlier, later = sorted((previous, event), key=lambda item: item["observed_at"])
+        merged = dict(earlier)
+        for field in ("pr", "attempt", "repair_pass"):
+            if merged[field] is None and later[field] is not None:
+                merged[field] = later[field]
+                merged["observed_at"] = later["observed_at"]
+        seen[key] = merged
 
-    # Native worker/turn assignment records, including previous revisions only
-    # when explicitly linked to this revision. Same turn duplicates collapse.
-    for record in (records_at(claim, "worker_history") + records_at(claim, "implementation_history") +
-                   records_at(claim, "prior_candidates") + [candidate]):
-        item = object_at(record, "candidate") or record
+    # Normalize only explicitly bound records. Repair history's sha is the
+    # input; its nested result or head_sha is the output.
+    repairs = records_at(claim, "repair_history")
+    repair_turns = {turn_identity(record) for record in repairs}
+    records = (records_at(claim, "worker_history") + records_at(claim, "implementation_history") +
+               repairs + records_at(claim, "prior_candidates"))
+    for record in records + [candidate]:
+        item = object_at(record, "result") or object_at(record, "candidate") or record
         if not identity(record, issue, revision) or not identity(item, issue, revision):
             continue
-        worker = item.get("thread_id") or record.get("thread_id")
-        turn = item.get("turn_id") or record.get("turn_id")
-        if not isinstance(worker, str) or not isinstance(turn, str):
+        worker, turn = turn_identity(item)
+        parent_worker, parent_turn = turn_identity(record)
+        if not worker or not turn or (parent_worker and parent_worker != worker) or (parent_turn and parent_turn != turn):
+            if item.get("status") == "candidate" and (observed_time(item) is None or observed_time(item) <= cutoff):
+                gap()
             continue
-        head = sha(item.get("sha") or record.get("commit") or record.get("sha"))
-        at = timestamp(item.get("observed_at") or record.get("completed_at") or record.get("ended_at"))
-        if item is candidate and at is None:
-            at = timestamp(claim.get("completed_at"))
-        observed = timestamp(item.get("recorded_at")) or at
-        if at and observed and at <= observed <= cutoff:
-            worker_ids.add(worker)
-        pr = pr_number(item.get("pr_number") or item.get("pr") or record.get("pr"))
-        # Older worker attempts can be recovery activity rather than candidates.
-        if item.get("status") == "candidate" or (record.get("role") == "implementation" and head):
-            add("Worker", "Candidate reported" if item.get("status") == "candidate" else "Worker result recorded",
-                head, pr, at, observed, "Worker handoff", worker=worker, turn=turn, attempt=record.get("attempt"))
+        if item.get("role", record.get("role")) != "implementation":
+            continue
+        worker_ids.add(worker)
+        if item is record and record.get("head_sha"):
+            head = sha(record.get("head_sha"))
+        else:
+            head = sha(item.get("sha") or record.get("commit") or record.get("sha"))
+        if record.get("head_sha") and sha(record["head_sha"]) != head:
+            gap()
+            continue
+        # A repair assignment with no completed candidate does not establish
+        # an outcome for its input. Current candidate may corroborate the result.
+        if item.get("status") != "candidate" and record.get("head_sha"):
+            if turn_identity(candidate) != (worker, turn) or sha(candidate.get("sha")) != head:
+                continue
+            item = candidate
+        if (worker, turn) in repair_turns and item is record and not record.get("head_sha") and item is not candidate:
+            continue
+        context = record
+        if item is candidate and record is candidate and turn_identity(claim) == (worker, turn):
+            context = claim
+        at = timestamp(record.get("completed_at") or record.get("ended_at") or
+                       item.get("observed_at") or context.get("completed_at") or context.get("candidate_at"))
+        observed = observed_time(context, observed_time(item, at))
+        item_pr, parent_pr = record_pr(item), record_pr(record)
+        incompatible_pr = ((item_pr and parent_pr and item_pr != parent_pr) or
+                           any(record_pr(part) is None and any(part.get(key) is not None for key in ("pr", "pr_number"))
+                               for part in (item, record)))
+        pr = item_pr or parent_pr
+        if item is candidate and record is candidate and context is claim:
+            pr = record_pr(item)  # a current assignment PR may be newer
+        attempt = record.get("attempt", context.get("attempt"))
+        repair_pass = item.get("pass_number", record.get("pass_number"))
+        if item.get("status") == "candidate" or (record.get("role") == "implementation" and head and at):
+            if not (head and at and observed):
+                gap()
+                continue
+            native = native_lookup(worker, turn) if native_lookup and (not historical or worker in session_keys) else None
+            native_at = timestamp(native.get("at")) if native and native.get("status") == "completed" else None
+            if native_at and native_at <= observed and record.get("completed_at"):
+                at = native_at
+            add("Worker", "Unknown" if incompatible_pr else
+                "Candidate reported" if item.get("status") == "candidate" else "Worker result recorded",
+                head, None if incompatible_pr else pr, at, observed, "Worker handoff", worker=worker, turn=turn,
+                attempt=attempt, repair_pass=repair_pass)
 
-    started = timestamp(claim.get("started_at") or claim.get("requested_at"))
-    if isinstance(claim.get("thread_id"), str) and started and started <= cutoff:
+    if claim.get("role") == "implementation" and isinstance(claim.get("thread_id"), str):
         worker_ids.add(claim["thread_id"])
 
     def linked_pr(head, before):
@@ -204,29 +316,70 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
                    and timestamp(event["observed_at"]) <= before}
         return next(iter(choices)) if len(choices) == 1 else None
 
-    # Separate review role/turn records, including explicit older independent
-    # handoffs. Current reviewed summary must match the independently assigned role.
+    # Review summaries without a role are eligible only through the matching
+    # independent assignment. Use its observation rather than backdating a
+    # later processed receipt to the summary's reported time.
     review = object_at(claim, "review")
-    reviewer = object_at(claim, "reviewer")
-    review_records = records_at(claim, "review_history") + records_at(claim, "prior_review_assignments")
-    if review.get("role") == "independent_review":
-        review_records.append(review)
-    elif (reviewer.get("role") == "independent_review" and
-          reviewer.get("thread_id") == review.get("reviewer") and reviewer.get("turn_id") == review.get("turn_id")):
-        review_records.append({**review, "role": "independent_review", "thread_id": reviewer.get("thread_id"),
-                               "pr": reviewer.get("pr")})
-    for record in review_records:
-        worker, turn = record.get("thread_id") or record.get("reviewer"), record.get("turn_id")
-        if (record.get("role") != "independent_review" or not identity(record, issue, revision)
-                or not isinstance(worker, str) or worker in worker_ids or not isinstance(turn, str)):
+    assignments = records_at(claim, "prior_review_assignments") + [object_at(claim, "reviewer")]
+    summaries = records_at(claim, "review_history") + [review]
+    review_records = []
+    bound = set()
+    for assignment in assignments:
+        binding = turn_identity(assignment)
+        if (assignment.get("role") != "independent_review" or not all(binding)
+                or not identity(assignment, issue, revision)):
             continue
-        head = sha(record.get("reviewed_sha") or record.get("commit"))
+        matches = [record for record in summaries if turn_identity(record) == binding
+                   and identity(record, issue, revision)]
+        if not matches:
+            review_records.append(assignment)
+            continue
+        bound.add(binding)
+        for summary in matches:
+            merged = {**assignment, **summary, "role": "independent_review",
+                      "thread_id": binding[0], "turn_id": binding[1],
+                      "attempt": assignment.get("attempt", summary.get("attempt"))}
+            processing = observed_time(assignment, observed_time(summary))
+            if processing:
+                merged["processed_at"] = processing.isoformat()
+            summary_pr, assignment_pr = record_pr(summary), record_pr(assignment)
+            merged["pr"] = summary_pr or assignment_pr
+            if ((summary_pr and assignment_pr and summary_pr != assignment_pr)
+                    or (type(summary.get("approved")) is bool and type(assignment.get("approved")) is bool
+                        and summary["approved"] != assignment["approved"])
+                    or (merged.get("verdict") in ("approve", "approved")
+                        and assignment.get("evidence_complete") is False)):
+                merged["verdict"] = "conflict"
+            review_records.append(merged)
+        # The assignment's result is independent corroboration. Contradiction
+        # with its summaries must not disappear in the merge of dictionaries.
+        if assignment.get("verdict"):
+            review_records.append(assignment)
+    review_records.extend(record for record in summaries if turn_identity(record) not in bound)
+    for record in review_records:
+        worker, turn = turn_identity(record)
+        if record.get("role") != "independent_review" or not identity(record, issue, revision) or not worker or not turn:
+            continue
+        head = sha(record.get("reviewed_sha") or record.get("commit") or record.get("sha"))
         at = timestamp(record.get("reviewed_at") or record.get("at") or record.get("ended_at") or record.get("completed_at"))
+        observed = observed_time(record, at)
         verdict = record.get("verdict")
-        outcome = {"approve": "Approved", "approved": "Approved", "changes_requested": "Changes requested"}.get(verdict)
-        if outcome:
-            add("Review", outcome, head, pr_number(record.get("pr")) or (linked_pr(head, at) if at else None),
-                at, at, "Independent review record", worker=worker, turn=turn, attempt=record.get("attempt"))
+        outcome = {"approve": "Approved", "approved": "Approved", "changes_requested": "Changes requested", "conflict": "Unknown"}.get(verdict)
+        if not outcome:
+            continue
+        if not head or not at or not observed:
+            gap()
+            continue
+        if worker in worker_ids or (outcome == "Approved" and (record.get("approved") is False or record.get("evidence_complete") is False)) or (
+                outcome == "Changes requested" and record.get("approved") is True) or record.get("status") in ("blocked", "assigned", "in_progress"):
+            outcome = "Unknown"
+        pr = record_pr(record)
+        if not pr and any(record.get(key) is not None for key in ("pr", "pr_number")):
+            outcome = "Unknown"
+        elif not pr:
+            pr = linked_pr(head, observed)
+        add("Review", outcome, head, pr, at, observed, "Independent review record", worker=worker, turn=turn,
+            attempt=record.get("attempt"), repair_pass=record.get("pass_number"))
 
     # Only an explicitly linked merge receipt can establish a merged commit.
     merge_head = sha(intent.get("head"))
@@ -248,6 +401,7 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
              and object_at(merge_record, "main").get("sha") == merge
              or legacy_merge.get("merge") == merge and legacy_merge.get("protected") is True)
         and effective and observed and effective <= observed <= cutoff)
+    merge_observed = observed
     if matched_merge:
         add("Merge", "Merged", merge_head, merge_pr, effective, observed, "Protected merge receipt", merge=merge)
 
@@ -255,7 +409,13 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
     # run and same candidate. A later enclosing observation is never backdated.
     ci_records = records_at(claim, "ci_history") + [object_at(claim, "ci"), object_at(claim, "post_merge_ci")]
     runs = defaultdict(list)
+    receipt_only_runs = set()
     for ci in ci_records:
+        original = ci
+        ci = legacy_ci(ci)
+        if original and not ci and (timestamp(original.get("verified_at")) is None
+                                    or timestamp(original.get("verified_at")) <= cutoff):
+            gap()
         event = ci.get("event")
         head = sha(ci.get("head_sha"))
         when = timestamp(ci.get("updated_at") or ci.get("verified_at"))
@@ -288,6 +448,8 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
         result = ci_result(ci, head, "main" if event == "push" else claim.get("branch"), pr, event)
         if not number(ci.get("id")):
             continue
+        if ci.get("receipt_only"):
+            receipt_only_runs.add(ci["id"])
         runs[(event, head, pr, ci["id"])].append((number(ci.get("run_attempt")) or 0, when, observation, result))
     for (event, head, pr, run), observations in runs.items():
         attempt, at = max((attempt, at) for attempt, at, _, _ in observations)
@@ -296,7 +458,7 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
         outcome = next(iter(verdicts)) if len(verdicts) == 1 else None
         observed = min(t for t, _ in latest) if outcome else max(t for t, _ in latest)
         add("Main checks" if event == "push" else "CI", outcome or "Unknown",
-            merge_head if event == "push" else head, pr, at, observed, "Dashboard workflow receipt",
+            merge_head if event == "push" else head, pr, at, observed, "Dashboard check verified (workflow completion time unavailable)" if run in receipt_only_runs else "Dashboard workflow receipt",
             attempt=attempt, run=run, merge=merge if event == "push" else None)
 
     verification = object_at(claim, "verification")
@@ -304,21 +466,49 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
     verification_at = timestamp(verification.get("completed_at"))
     verification_effective = timestamp(checkpoint.get("verified_at")) or verification_at
     gates = object_at(checkpoint, "gates")
-    gate_pass = (checkpoint.get("evidence_complete") is True and all(gates.get(name) is True for name in
-                 ("acceptance", "safety", "privacy", "runtime", "merge_identity", "image_verified")))
-    verification_pass = (checkpoint.get("verdict") == "pass" or gate_pass)
-    if (matched_merge and identity(verification, issue, revision) and identity(checkpoint, issue, revision)
-            and verification.get("role") == checkpoint.get("role") == "verification"
-            and verification.get("thread_id") == checkpoint.get("thread_id")
-            and verification.get("turn_id") == checkpoint.get("turn_id")
-            and verification.get("thread_id") not in worker_ids
-            and verification.get("sha") == checkpoint.get("sha") == merge
-            and verification_pass and verification.get("verdict") in (None, "pass")
-            and (verification.get("verdict") == "pass" or verification.get("status") == "verified"
-                 or gate_pass and claim.get("delivery_verified") is True)
-            and checkpoint.get("status") == "verification_result"):
+    required = ("acceptance", "safety", "privacy", "runtime", "merge_identity", "image_verified")
+    critical = required + ("data", "design", "mandatory_checks", "required_checks",
+                           "merged_main_ci", "independent_review", "protected_merge")
+    gate_pass = (checkpoint.get("evidence_complete") is True
+                 and all(gates.get(name, checkpoint.get(name)) is True for name in required)
+                 and not any(gates.get(name) is False or checkpoint.get(name) is False
+                             or verification.get(name) is False for name in critical)
+                 and verification.get("evidence_complete") is not False)
+    verifier, verification_turn = turn_identity(verification)
+    verification_at = observed_time(verification, verification_at)
+    verification_pass = (
+        matched_merge and all(record.get("repository") == REPO and record.get("issue") == issue
+                              and record.get("revision") == revision for record in (verification, checkpoint))
+        and verification.get("role") == checkpoint.get("role") == "verification"
+        and verifier and verification_turn and (verifier, verification_turn) == turn_identity(checkpoint)
+        and verifier not in worker_ids
+        and verification.get("sha") == checkpoint.get("sha") == merge
+        and record_pr(checkpoint) == merge_pr
+        and (not any(verification.get(field) is not None for field in ("pr", "pr_number"))
+             or record_pr(verification) == merge_pr)
+        and verification_effective and verification_at and effective <= verification_effective <= verification_at <= cutoff
+        and checkpoint.get("status") == "verification_result" and gate_pass
+        and checkpoint.get("verdict") in (None, "pass") and verification.get("verdict") in (None, "pass")
+        and (checkpoint.get("verdict") == "pass" or
+             claim.get("delivery_verified") is True and verification.get("status") == "verification_result")
+        and (verification.get("verdict") == "pass" or verification.get("status") in ("verified", "verification_result")))
+    if verification_pass:
         add("Verification", "Passed", merge_head, merge_pr, verification_effective, verification_at,
-            "Merged-main verification", worker=verification.get("thread_id"), turn=verification.get("turn_id"), merge=merge)
+            "Merged-main verification", worker=verifier, turn=verification_turn,
+            attempt=verification.get("attempt") or object_at(claim, "verification_intent").get("attempt"), merge=merge)
+        published = object_at(claim, "published_image")
+        digest = image_digest(published.get("image_digest"))
+        push = object_at(claim, "post_merge_ci")
+        publication_fields = ("image_sha", "image_run_id", "image_run_attempt", "image_digest", "image_verified")
+        if (digest and published.get("image_verified") is True and published.get("image_sha") == merge
+                and number(published.get("image_run_id")) == number(push.get("id"))
+                and number(published.get("image_run_id")) and number(published.get("image_run_attempt"))
+                and published.get("image_run_attempt") == push.get("run_attempt")
+                and ci_result(push, merge, "main", merge_pr, "push") == "Passed"
+                and all(checkpoint.get(field) == published.get(field) for field in publication_fields)):
+            add("Publication", "Image verified", merge_head, merge_pr, verification_effective, verification_at,
+                "Verified immutable image receipt", merge=merge, digest=digest,
+                run=published["image_run_id"], attempt=published["image_run_attempt"])
 
     # Older protected deliveries have a separate structured verification
     # receipt rather than the current worker/checkpoint pair. Require the
@@ -353,10 +543,48 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
     candidate_head = sha(candidate.get("sha"))
     if blocked and candidate_head and review.get("reviewed_sha") == candidate_head and review.get("verdict") == "changes_requested":
         add("Hold", "Held", candidate_head, linked_pr(candidate_head, blocked), blocked, blocked, "Recorded candidate blocker")
-    if matched_merge and checkpoint.get("production_promotion_held") is True and verification_pass:
+    if verification_pass and checkpoint.get("production_promotion_held") is True:
         add("Release", "Held", merge_head, merge_pr, verification_effective, verification_at, "Verified promotion hold", merge=merge)
+        add("Production hold", "Held", merge_head, merge_pr, verification_effective, verification_at, "Verified promotion hold", merge=merge)
     elif matched_merge and claim.get("deployment_status") in ("held_for_38", "blocked_before_switch"):
         add("Release", "Held", merge_head, merge_pr, snapshot_at, snapshot_at, "Release status record", merge=merge)
+
+    # The assignment explicitly prohibits promotion. Attach that dated policy
+    # only to confirmed candidate identities, with the candidate's observation
+    # as the earliest time the hold can be associated with its exact head.
+    hold_at = timestamp(claim.get("requested_at"))
+    if (hold_at and isinstance(claim.get("production_hold"), str) and claim["production_hold"]
+            and claim.get("production_authorized_for_assignment") is False):
+        for event in list(seen.values()):
+            if event["stage"] == "Worker" and event["outcome"] != "Unknown" and event["pr"]:
+                bound_at = max(hold_at, timestamp(event["observed_at"]))
+                add("Production hold", "Held", event["sha"], event["pr"], hold_at, bound_at,
+                    "Assignment production restriction")
+
+    # An owner override is a recorded merge decision, never independent approval.
+    decision_at = timestamp(intent.get("recorded_at"))
+    if (matched_merge and intent.get("owner_override") is True and decision_at and decision_at <= merge_observed):
+        add("Merge decision", "Owner override", merge_head, merge_pr, decision_at, merge_observed,
+            "Protected merge decision receipt", merge=merge)
+        add("Owner decision", "Override authorized", merge_head, merge_pr, decision_at, merge_observed,
+            "Recorded override decision", merge=merge)
+        if intent.get("acceptance_met") is False:
+            add("Product acceptance", "Acceptance not met", merge_head, merge_pr, decision_at, merge_observed,
+                "Recorded override acceptance evidence", merge=merge)
+        handoff = object_at(claim, "handoff")
+        exact_pending = (handoff.get("candidate_sha") == merge_head
+                         and handoff.get("status") == "blocked_owner_decision"
+                         and handoff.get("independent_turn") == intent.get("review_turn")
+                         and handoff.get("owner_verdict") == "pending"
+                         and handoff.get("owner_acceptance") is False and handoff.get("merge") is False)
+        if intent.get("owner_verdict") == "pending" or exact_pending:
+            # The pre-merge handoff is bound to the review named in this
+            # dated override; the decision does not itself approve acceptance.
+            add("Owner acceptance", "Pending", merge_head, merge_pr, decision_at, merge_observed,
+                "Recorded pre-merge owner acceptance", merge=merge)
+        elif claim.get("owner_verdict") == "pending" and snapshot_at:
+            add("Owner acceptance", "Pending", merge_head, merge_pr, snapshot_at, snapshot_at,
+                "Recorded owner acceptance", merge=merge)
 
     # Legacy operator receipts contain independent container/health samples.
     # They establish a deployment observation, or an earlier reported rollback,
@@ -398,17 +626,18 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
         operator = receipt(artifacts, rollback.get("operator_gates"), "rollback")
         independent = receipt(artifacts, rollback.get("independent_gates"), "rollback")
         gates = ("previous_image", "rollback_restored", "health", "freshness", "controller_hold", "complete")
-        confirmed = (restored and operator.get("head") == merge_head and independent.get("head") == merge
+        image = rollback.get("production_image")
+        digest = image_digest(image.rsplit("@", 1)[-1]) if isinstance(image, str) and image.startswith("ghcr.io/allen141/codex-dashboard@") else None
+        confirmed = (restored and digest and independent.get("protected_image") == image
+                     and independent.get("deployed_sha") in (None, restored)
+                     and operator.get("head") == merge_head and independent.get("head") == merge
                      and operator.get("merge_sha") == independent.get("merge_sha") == merge
                      and independent.get("verdict") == "APPROVE"
                      and all(operator.get(gate) == independent.get(gate) == "PASS" for gate in gates))
         add("Release", "Rolled back" if confirmed else "Rollback recorded · unverified", merge_head, merge_pr,
             at, at, "Independent rollback baseline" if confirmed else "Rollback baseline", merge=merge,
-            restored=restored if confirmed else None)
-    for keys in turn_scopes.values():
-        if len(keys) > 1:
-            for key in keys:
-                seen[key]["outcome"] = "Unknown"
+            restored=restored if confirmed else None, digest=digest if confirmed else None,
+            restored_commit_verified=bool(confirmed and independent.get("deployed_sha") == restored))
     return list(seen.values())
 
 
@@ -443,16 +672,18 @@ def history(state_root, artifact_root, start, cutoff, historical=False, historic
             if claim.get("repository") != REPO or claim.get("issue") != issue or not number(claim.get("revision")):
                 incomplete = True
                 continue
-            events.extend(claim_events(claim, issue, cutoff, artifacts, historical, session_keys, native_lookup))
+            gaps = []
+            events.extend(claim_events(claim, issue, cutoff, artifacts, historical, session_keys, native_lookup, gaps))
             older = {}
-            for field in ("worker_history", "implementation_history", "prior_candidates", "review_history", "prior_review_assignments"):
+            for field in ("worker_history", "implementation_history", "prior_candidates", "review_history", "prior_review_assignments", "repair_history"):
                 for record in records_at(claim, field):
                     revision = number(record.get("revision"))
                     if revision and revision != claim.get("revision") and identity(record, issue, revision):
                         prior = older.setdefault(revision, {"repository": REPO, "issue": issue, "revision": revision})
                         prior.setdefault(field, []).append(record)
             for prior in older.values():
-                events.extend(claim_events(prior, issue, cutoff, artifacts, historical, session_keys, native_lookup))
+                events.extend(claim_events(prior, issue, cutoff, artifacts, historical, session_keys, native_lookup, gaps))
+            incomplete = incomplete or bool(gaps)
             read_count += 1
         except (OSError, ValueError, TypeError, AttributeError, OverflowError):
             incomplete = True

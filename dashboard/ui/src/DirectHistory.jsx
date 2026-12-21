@@ -1,6 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
 
-const stages = ['Worker', 'Review', 'CI', 'Merge', 'Main checks', 'Verification', 'Hold', 'Release'];
+const stages = ['Worker', 'Review', 'CI', 'Merge', 'Main checks', 'Verification', 'Publication', 'Hold', 'Production hold', 'Release', 'Merge decision', 'Product acceptance', 'Owner decision', 'Owner acceptance'];
 const time = value => value ? new Date(value).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC') : 'Unavailable';
 const utcInput = value => new Date(value).toISOString().slice(0, 16);
 const badge = value => value === 'Verified merge' ? 'verified' : ['Held','Rolled back','Changes requested'].includes(value) ? 'held' : 'unknown';
@@ -40,17 +40,18 @@ function Evidence({row, onClose, heading, start}) {
   <dl className="history-stage-facts">
    <div><dt>Candidate commit</dt><dd className="history-sha">{row.sha}</dd></div>
    {stages.map(stage => <div key={stage}><dt>{stage}</dt><dd>{row.stages[stage] || 'Unknown'}</dd></div>)}
-   <div><dt>Product acceptance</dt><dd>Unknown</dd></div>
+
   </dl>
   <h3>Supporting records</h3>
   <p className="context">Earlier evidence for this exact candidate is included when available. Times are UTC.</p>
   <ol className="history-records">{row.events.slice().reverse().map((event, index) => <li key={event.key + '-' + index}>
    <strong>{event.stage} · {event.outcome}</strong>
-   <small>{event.source}{event.run ? ` · Run ${event.run}` : ''}{event.attempt ? ` · Attempt ${event.attempt}` : ''}</small>
+   <small>{event.source}{event.run ? ` · Run ${event.run}` : ''}{event.attempt ? ` · Attempt ${event.attempt}` : ''}{event.repair_pass != null ? ` · Review/repair pass ${event.repair_pass}` : ''} · Record {event.key}</small>
    {event.worker && <small>Session {event.worker} · {event.native_turn ? `Native turn ${event.native_turn.status} · ${time(event.native_turn.at)}` : 'Native turn evidence unavailable'}</small>}
    <small>Effective {time(event.effective_at)}</small><small>Observed {time(event.observed_at)}{event.observed_at < start ? ' · Earlier evidence' : ''}</small>
    {event.merge_sha && <small className="history-sha">Merged commit {event.merge_sha}</small>}
-   {event.restored_sha && <small className="history-sha">Restored baseline {event.restored_sha}</small>}
+   {event.restored_sha && <small className="history-sha">Restored baseline {event.restored_sha}{event.restored_commit_verified ? '' : ' · Baseline recorded, direct deployed commit unavailable'}</small>}
+   {event.image_digest && <small className="history-sha">Verified image {event.image_digest}</small>}
   </li>)}</ol>
  </section>;
 }
@@ -65,6 +66,9 @@ export default function DirectHistory({live, query, onReturn}) {
  const [selected, setSelected] = useState(null);
  const heading = useRef(null);
  const opener = useRef(null);
+ const refreshButton = useRef(null);
+ const mountedRows = useRef(new Map());
+ const focusPending = useRef(false);
  const params = new URLSearchParams(live ? '' : query);
  if (!live) params.set('historical', 'true');
  if (days === 'custom' && custom) {
@@ -89,18 +93,34 @@ export default function DirectHistory({live, query, onReturn}) {
  }, [request]);
  useEffect(() => {
   if (row) heading.current?.focus();
- }, [row?.key]);
- function select(event, item) {
-  opener.current = event.currentTarget;
+  else if (active && selected) {
+   setSelected(null);
+   refreshButton.current?.focus();
+  }
+ }, [row?.key, active, selected]);
+ useEffect(() => {
+  if (!selected && focusPending.current) {
+   focusPending.current = false;
+   const openerKey = opener.current;
+   const target = mountedRows.current.get(openerKey) || refreshButton.current;
+   target?.focus();
+  }
+ }, [selected]);
+ function select(item, location) {
+  opener.current = location + item.key;
   setSelected(item.key);
  }
  function close() {
+  focusPending.current = true;
   setSelected(null);
-  requestAnimationFrame(() => opener.current?.focus());
+ }
+ function rowRef(key, element) {
+  if (element) mountedRows.current.set(key, element);
+  else mountedRows.current.delete(key);
  }
  const rows = data?.rows || [];
  const verified = rows.filter(item => item.status === 'Verified merge').length;
- const held = rows.filter(item => item.status === 'Held' || item.release === 'Held').length;
+ const held = rows.filter(item => item.status === 'Held' || item.release === 'Held' || item.stages['Production hold'] === 'Held').length;
  const rolledBack = rows.filter(item => item.status === 'Rolled back').length;
  return <div className="direct-history">
   <div className="history-toolbar"><button type="button" className="agent-link" onClick={onReturn}>← Return to Overview</button>
@@ -111,7 +131,7 @@ export default function DirectHistory({live, query, onReturn}) {
    {days === 'custom' && <><label>From (UTC)<input required type="datetime-local" value={from} onChange={event => setFrom(event.target.value)}/></label>
     {live && <label>Through (UTC)<input required type="datetime-local" value={through} onChange={event => setThrough(event.target.value)}/></label>}
     <button type="submit" className="agent-link">Apply range</button></>}
-   <button type="button" className="agent-link" onClick={() => setRefresh(current => current+1)}>{live ? 'Refresh' : 'Reload checkpoint'}</button>
+   <button ref={refreshButton} type="button" className="agent-link" onClick={() => setRefresh(current => current+1)}>{live ? 'Refresh' : 'Reload checkpoint'}</button>
   </form></div>
   {!active && <p role="status" className="context">Loading delivery evidence…</p>}
   {error && <p role="alert" className="alert">History source or time range unavailable. Check the range and retry.</p>}
@@ -128,18 +148,18 @@ export default function DirectHistory({live, query, onReturn}) {
        </div><p className="context">Recorded candidates and release holds may overlap.</p><Checks data={data}/>
       </section>
       <section className="agents-panel"><h2>Delivery history</h2>
-       {rows.length ? rows.map(item => <button type="button" className="agent-row history-row" key={item.key} aria-pressed={selected === item.key} onClick={event => select(event,item)}>
+       {rows.length ? rows.map(item => <button type="button" className="agent-row history-row" key={item.key} ref={element => rowRef('list:' + item.key, element)} aria-pressed={selected === item.key} onClick={() => select(item,'list:')}>
         <span className="agent-icon" aria-hidden="true">{item.status === 'Verified merge' ? '✓' : '◎'}</span>
         <span className="agent-row-label"><strong>Issue #{item.issue} · Revision {item.revision}</strong>
          <small>{item.pr ? `PR #${item.pr}` : 'PR unavailable'} · {item.sha.slice(0, 12)}</small>
-         <small>{time(item.last_observed)} · Release {item.release.toLowerCase()}</small></span>
+         <small>{time(item.last_observed)} · Release {item.release.toLowerCase()}{item.stages['Production hold'] === 'Held' && item.release !== 'Held' ? ' · Production held' : ''}</small></span>
         <span className="history-outcome" data-tone={badge(item.status)}>{item.status}</span>
        </button>) : <p className="empty">No delivery evidence recorded in this range. Outcomes outside it are unknown.</p>}
       </section>
      </div>
      {row ? <Evidence row={row} onClose={close} heading={heading} start={data.start_utc}/> :
       <section className="agents-panel history-recent"><h2>Recent activity</h2>
-       {rows.length ? rows.slice(0, 8).map(item => <button type="button" className="agent-row" key={item.key} onClick={event => select(event,item)}>
+       {rows.length ? rows.slice(0, 8).map(item => <button type="button" className="agent-row" key={item.key} ref={element => rowRef('recent:' + item.key, element)} onClick={() => select(item,'recent:')}>
         <span className="agent-icon" aria-hidden="true">›</span><span className="agent-row-label"><strong>{item.status} · Issue #{item.issue}</strong><small>{time(item.last_observed)}</small></span>
        </button>) : <p className="empty">No recorded activity.</p>}
       </section>}
