@@ -1,5 +1,6 @@
 """Offline checks, including CLI exit codes and input preservation."""
 import hashlib
+import io
 import os
 from pathlib import Path
 import sqlite3
@@ -8,7 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from unittest.mock import patch
 
 from dashboard.recovery import rehearse as recovery
@@ -42,6 +43,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn(message, result.stdout)
         self.assertEqual(result.stderr, "")
         self.assertEqual(before, self.fingerprint())
+        return result
 
     def rehash(self, captured_at=None):
         backup = self.root / "backup"
@@ -94,6 +96,13 @@ class RecoveryTests(unittest.TestCase):
     def test_bad_json(self):
         (self.root / "backup" / "manifest.json").write_bytes(b"{not json")
         self.cli("preflight", 1, "invalid or unavailable")
+
+    def test_deeply_nested_manifest_has_sanitized_diagnostic(self):
+        (self.root / "backup" / "manifest.json").write_bytes(b"[" * 2000 + b"0" + b"]" * 2000)
+        for command in ("preflight", "rehearse"):
+            with self.subTest(command=command):
+                result = self.cli(command, 1, "invalid or unavailable")
+                self.assertEqual(result.stdout, "STOP invalid or unavailable fixture evidence\n")
 
     def test_duplicate_manifest_key(self):
         (self.root / "backup" / "manifest.json").write_bytes(b'{"source": 1, "source": 2}')
@@ -165,19 +174,19 @@ class RecoveryTests(unittest.TestCase):
         self.cli("preflight", 1, "unsafe fixture file")
 
     def test_destination_must_be_new(self):
-        original, backup, _, _ = recovery.preflight(self.root, self.now)
+        original, backup, _, _, captured_at, _ = recovery.preflight(self.root)
         before = self.fingerprint()
         for directory in (self.root / "original", self.root / "backup", Path(self.temp.name)):
             with self.subTest(directory=directory.name), self.assertRaises(FileExistsError):
-                recovery.restore(backup, directory, self.now)
+                recovery.restore(backup, directory, captured_at)
         empty = Path(self.temp.name) / "empty"
         empty.mkdir()
         with self.assertRaises(FileExistsError):
-            recovery.restore(backup, empty, self.now)
+            recovery.restore(backup, empty, captured_at)
         self.assertEqual(list(empty.iterdir()), [])
         self.assertEqual(before, self.fingerprint())
         restored = Path(self.temp.name) / "new"
-        recovery.restore(backup, restored, self.now)
+        recovery.restore(backup, restored, captured_at)
         self.assertEqual(recovery.snapshot(restored, recovery.STATE_FILES), original)
 
     def test_failed_rollback_is_not_success(self):
@@ -190,8 +199,98 @@ class RecoveryTests(unittest.TestCase):
             (1, b"STOP incomplete or inaccurate session records\n"),
             (1, b"STOP restart image mismatch\n"),
         ]), self.assertRaisesRegex(recovery.Rejected, "rollback restart failed"):
-            recovery.rehearse(self.root, self.now)
+            recovery.rehearse(self.root)
         self.assertEqual(before, self.fingerprint())
+
+    def set_observation(self, observed_at):
+        for directory in ("original", "backup"):
+            for store in recovery.STORES:
+                self.edit_db(directory, store, "UPDATE snapshot SET observed_at = ?", (observed_at,))
+        self.rehash()
+
+    def rehearse_at_boundary(self, now, advance_before=None, advance_after=None):
+        # Use a deterministic clock and execute the same probe entry point as
+        # the real subprocess. Advance at stage boundaries without sleeping.
+        # Separate subprocess tests below verify that a child uses its own time.
+        clock = [now]
+        outcomes = []
+
+        def restart(directory, image, role, captured_at):
+            self.assertEqual(captured_at, self.now)
+            stage = len(outcomes) + 1
+            if stage == advance_before:
+                clock[0] += 1
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = recovery.main(["_probe", str(directory), str(image), role, str(captured_at)])
+            result = (code, output.getvalue().encode())
+            outcomes.append(result)
+            if stage == advance_after:
+                clock[0] += 1
+            return result
+
+        before = self.fingerprint()
+        output = io.StringIO()
+        with patch.object(recovery.time, "time", side_effect=lambda: clock[0]), \
+                patch.object(recovery, "restart", side_effect=restart), redirect_stdout(output):
+            code = recovery.main(["rehearse", str(self.root)])
+        self.assertEqual(before, self.fingerprint())
+        return code, output.getvalue(), outcomes
+
+    def test_freshness_at_exact_source_and_backup_boundaries(self):
+        for observed_at in (self.now - 5, self.now):
+            with self.subTest(observed_at=observed_at):
+                self.set_observation(observed_at)
+                # The final restart advances from age 299 to 300, which is
+                # inclusive. When observed_at == capture both ages are 300.
+                code, output, outcomes = self.rehearse_at_boundary(
+                    observed_at + recovery.MAX_AGE - 1, advance_before=4)
+                self.assertEqual((code, output), (0, "PASS synthetic rehearse\n"))
+                self.assertEqual([result[0] for result in outcomes], [0, 0, 1, 0])
+
+    def test_expiry_during_each_rehearsal_stage(self):
+        for observed_at, reason in (
+            (self.now - 5, "stale or future source observation"),
+            (self.now, "stale or future backup"),
+        ):
+            self.set_observation(observed_at)
+            boundary = observed_at + recovery.MAX_AGE
+            for stage, message in (
+                (1, "baseline restart failed"),
+                (2, "candidate control failed"),
+                (3, "simulated update failure was not detected"),
+                (4, "rollback restart failed"),
+            ):
+                with self.subTest(reason=reason, before_stage=stage):
+                    code, output, outcomes = self.rehearse_at_boundary(boundary, advance_before=stage)
+                    self.assertEqual((code, output), (1, "STOP " + message + "\n"))
+                    self.assertEqual(len(outcomes), stage)
+                    self.assertEqual(outcomes[-1], (1, ("STOP " + reason + "\n").encode()))
+            for stage in (3, 4):
+                # Expiry immediately after the failed update prevents restore;
+                # expiry after a healthy rollback prevents final success.
+                with self.subTest(reason=reason, after_stage=stage):
+                    code, output, outcomes = self.rehearse_at_boundary(boundary, advance_after=stage)
+                    self.assertEqual((code, output), (1, "STOP " + reason + "\n"))
+                    self.assertEqual([result[0] for result in outcomes], [0, 0, 1, 0][:stage])
+
+    def test_actual_probe_rechecks_freshness_using_child_clock(self):
+        for captured_at, observed_at, reason in (
+            (self.now - 100, self.now - 350, "stale or future source observation"),
+            (self.now - 350, self.now - 350, "stale or future backup"),
+        ):
+            with self.subTest(reason=reason):
+                self.set_observation(observed_at)
+                self.rehash(captured_at)
+                before = self.fingerprint()
+                result = subprocess.run(
+                    [sys.executable, "-B", str(Path(recovery.__file__)), "_probe",
+                     str(self.root / "original"), str(self.root / "images" / "rollback"),
+                     "rollback", str(captured_at)],
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (1, "STOP " + reason + "\n", ""))
+                self.assertEqual(before, self.fingerprint())
 
 
 if __name__ == "__main__":

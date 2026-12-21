@@ -54,7 +54,10 @@ def decode(data):
             require(key not in result, "duplicate JSON field")
             result[key] = value
         return result
-    return json.loads(data, object_pairs_hook=unique)
+    try:
+        return json.loads(data, object_pairs_hook=unique)
+    except RecursionError:
+        raise Rejected("invalid or unavailable fixture evidence") from None
 
 
 def config(role="rollback"):
@@ -110,7 +113,18 @@ def check_age(observed, now, gate):
     require(type(observed) is int and 0 <= now - observed <= MAX_AGE, gate)
 
 
-def check_state(contents, now, role="rollback", captured_at=None):
+def check_freshness(observed_at, captured_at=None):
+    # Capture and observation timestamps identify the snapshot. The time of
+    # validation must advance with every check, including subprocess startup.
+    now = int(time.time())
+    if captured_at is not None:
+        check_age(captured_at, now, "stale or future backup")
+    check_age(observed_at, now, "stale or future source observation")
+    require(captured_at is None or observed_at <= captured_at,
+            "source observation follows backup capture")
+
+
+def check_state(contents, role="rollback", captured_at=None):
     require(set(contents) == set(STATE_FILES), "incomplete state inventory")
     require(contents["configuration.json"] == encode(config(role)),
             "configuration, source identity or hold mismatch")
@@ -135,12 +149,13 @@ def check_state(contents, now, role="rollback", captured_at=None):
                 require(len(metadata) == 1 and metadata[0][:2] == (SOURCE, GENERATION),
                         "source or snapshot generation mismatch")
                 require(records == sorted(SESSIONS), "incomplete or inaccurate session records")
-                check_age(metadata[0][2], now, "stale or future source observation")
-                require(captured_at is None or metadata[0][2] <= captured_at,
-                        "source observation follows backup capture")
+                observed_at = metadata[0][2]
+                check_freshness(observed_at, captured_at)
                 current = (metadata, records)
                 require(reference is None or current == reference, "inconsistent store snapshots")
                 reference = current
+    check_freshness(observed_at, captured_at)
+    return observed_at
 
 
 def check_images(root):
@@ -157,7 +172,7 @@ def manifest(contents, captured_at):
                       for name, data in contents.items()}}
 
 
-def preflight(root, now):
+def preflight(root):
     """Read and verify a complete, coherent fixture and its backup."""
     inventory(root, ("original", "backup", "images"))
     images = check_images(root)
@@ -167,17 +182,18 @@ def preflight(root, now):
     receipt = decode(backup_snapshot["manifest.json"])
     require(isinstance(receipt, dict), "invalid backup receipt")
     captured_at = receipt.get("captured_at")
-    check_age(captured_at, now, "stale or future backup")
+    check_age(captured_at, int(time.time()), "stale or future backup")
     require(receipt == manifest(package, captured_at), "backup manifest mismatch")
-    check_state(original, now)
-    check_state(package, now, captured_at=captured_at)
+    check_state(original)
+    observed_at = check_state(package, captured_at=captured_at)
     require(original == package, "backup differs from source snapshot")
     # Re-read after verification to detect changes spanning the entire check.
     require(original == snapshot(root / "original", STATE_FILES), "source changed during preflight")
     require(backup_snapshot == snapshot(root / "backup", (*STATE_FILES, "manifest.json")),
             "backup changed during preflight")
     require(check_images(root) == images, "image evidence changed")
-    return original, package, images, backup_snapshot
+    check_freshness(observed_at, captured_at)
+    return original, package, images, backup_snapshot, captured_at, observed_at
 
 
 def create_fixture(root, now):
@@ -198,58 +214,61 @@ def create_fixture(root, now):
     write_new(root / "backup", {**contents, "manifest.json": encode(manifest(contents, now))})
 
 
-def restore(contents, destination, now):
+def restore(contents, destination, captured_at):
     """Restore a verified snapshot to a new directory and compare it byte for byte."""
-    check_state(contents, now)
+    check_state(contents, captured_at=captured_at)
     write_new(destination, contents)
     restored = snapshot(destination, STATE_FILES)
     require(restored == contents, "restored bytes differ")
-    check_state(restored, now)
+    check_state(restored, captured_at=captured_at)
 
 
-def probe(directory, image, role, now):
+def probe(directory, image, role, captured_at):
     """Simulated startup: check image, records, configuration and freshness."""
     require(digest(read_file(image)) == image_identity(role), "restart image mismatch")
-    check_state(snapshot(directory, STATE_FILES), now, role)
+    check_state(snapshot(directory, STATE_FILES), role, captured_at)
 
 
-def restart(directory, image, role, now):
+def restart(directory, image, role, captured_at):
     # Each restart uses a fresh, short-lived Python process. No server, Docker,
     # sockets, deployment scripts, production paths or network are involved.
     result = subprocess.run(
         [sys.executable, "-B", str(Path(__file__).resolve()), "_probe",
-         str(directory), str(image), role, str(now)],
+         str(directory), str(image), role, str(captured_at)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
     return result.returncode, result.stdout
 
 
-def rehearse(root, now):
-    original, backup, images, original_package = preflight(root, now)
+def rehearse(root):
+    original, backup, images, original_package, captured_at, observed_at = preflight(root)
     with tempfile.TemporaryDirectory(prefix="recovery-rehearsal-") as scratch:
         work = Path(scratch)
         updated = work / "updated"
         recovered = work / "recovered"
-        restore(backup, updated, now)
-        require(restart(updated, root / "images" / "rollback", "rollback", now)
+        restore(backup, updated, captured_at)
+        require(restart(updated, root / "images" / "rollback", "rollback", captured_at)
                 == (0, b"PASS simulated health and freshness\n"), "baseline restart failed")
         # The direct-read update is simulated only on restored scratch state.
         (updated / "configuration.json").write_bytes(encode(config("candidate")))
-        require(restart(updated, root / "images" / "candidate", "candidate", now)
+        require(restart(updated, root / "images" / "candidate", "candidate", captured_at)
                 == (0, b"PASS simulated health and freshness\n"), "candidate control failed")
         with closing(sqlite3.connect(str(updated / STORES[-1]))) as db:
             with db:
                 db.execute("DELETE FROM sessions WHERE status = 'completed'")
-        require(restart(updated, root / "images" / "candidate", "candidate", now)
+        require(restart(updated, root / "images" / "candidate", "candidate", captured_at)
                 == (1, b"STOP incomplete or inaccurate session records\n"),
                 "simulated update failure was not detected")
-        restore(backup, recovered, now)
-        require(restart(recovered, root / "images" / "rollback", "rollback", now)
+        restore(backup, recovered, captured_at)
+        require(restart(recovered, root / "images" / "rollback", "rollback", captured_at)
                 == (0, b"PASS simulated health and freshness\n"), "rollback restart failed")
         require(snapshot(recovered, STATE_FILES) == original, "rollback differs from original")
     require(snapshot(root / "original", STATE_FILES) == original, "original changed")
     require(snapshot(root / "backup", (*STATE_FILES, "manifest.json")) == original_package,
             "backup changed")
     require(check_images(root) == images, "images changed")
+    # The final comparison and scratch cleanup can also cross the age limit.
+    # The timestamps are from the verified, byte-identical original and backup.
+    check_freshness(observed_at, captured_at)
 
 
 def main(argv=None):
@@ -262,24 +281,23 @@ def main(argv=None):
     process.add_argument("directory", type=Path)
     process.add_argument("image", type=Path)
     process.add_argument("role", choices=IMAGES)
-    process.add_argument("now", type=int)
+    process.add_argument("captured_at", type=int)
     args = parser.parse_args(argv)
     os.umask(0o077)
-    now = int(time.time())
     try:
         if args.command == "fixture":
-            create_fixture(args.directory, now)
+            create_fixture(args.directory, int(time.time()))
         elif args.command == "preflight":
-            preflight(args.directory, now)
+            preflight(args.directory)
         elif args.command == "rehearse":
-            rehearse(args.directory, now)
+            rehearse(args.directory)
         elif args.command == "demo":
             with tempfile.TemporaryDirectory(prefix="recovery-demo-") as scratch:
                 root = Path(scratch) / "fixture"
-                create_fixture(root, now)
-                rehearse(root, now)
+                create_fixture(root, int(time.time()))
+                rehearse(root)
         else:
-            probe(args.directory, args.image, args.role, args.now)
+            probe(args.directory, args.image, args.role, args.captured_at)
             print("PASS simulated health and freshness")
             return 0
     except Rejected as error:
