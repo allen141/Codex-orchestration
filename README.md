@@ -27,7 +27,7 @@ Within an active assignment, [bounded administrative recovery](.agents/skills/di
 
 The role-specific models, reasoning effort, notification rules, worker limits and subscription reserve live in `projects.json`. Launch the coordinator on GPT-6.3-Astra with Persistent reasoning, standard subscription service, workspace-write permissions and automatic approval review. Use the existing App server. End the coordinator turn after handoff without an active continuation goal. Begin by reconciling the durable issue records and GitHub state.
 
-Start with one worker. The global and dashboard ceilings are two active workers, including reviewers. Use a second slot only for independent work with confirmed ownership and enough capacity to preserve 30% of both subscription windows. Respect lower project caps. Pause dispatch when headroom is unknown. Pass the configured model and effort explicitly. Reuse a worker session for repairs within the same issue; use independent sessions for review. Do not monitor other chats or wait on external CI. Workers collect their own command results and complete unaffected checks before reporting a blocker. Workers explicitly wake the coordinator on results and blockers. If a worker crashes before sending, a developer message can trigger recovery. Pending CI alone does not wake a session. Never enable paid fallback.
+Start with one worker. The global and dashboard ceilings are two active workers, including reviewers. Use a second slot only for independent work with confirmed ownership and enough capacity to preserve 30% of both subscription windows. Respect lower project caps. Pause dispatch when headroom is unknown. Pass the configured model and effort explicitly. Reuse a worker session for repairs within the same issue; use independent sessions for review. Do not monitor other chats or wait on external CI. Workers collect their own command results and complete unaffected checks before reporting a blocker. Workers explicitly wake the coordinator on results and blockers. If a worker crashes before sending, a developer message can trigger recovery. Use the [notification contract](.agents/skills/dispatch-work/references/notifications.md) for handoffs and pending CI. Never enable paid fallback.
 
 ## Worker model trial
 
@@ -62,7 +62,7 @@ Target one initial implementation and review with at most one routine repair rou
 
 Reviewers classify each finding by impact and report evidence against the current commit.
 The coordinator reads `review_repairs` in `projects.json` and asks the implementation
-worker to fix all eligible findings in one pass.
+worker to fix all eligible findings in one pass. The current dashboard roadmap defers optional Low polish and always blocks on unmet acceptance criteria.
 
 | Fix pass | Repair automatically | Track separately if still open |
 | --- | --- | --- |
@@ -71,14 +71,14 @@ worker to fix all eligible findings in one pass.
 | 3 | High | Medium, Low |
 
 Initial implementation and infrastructure recovery have separate attempt counts.
-After each fix, independently [recheck the findings and affected behavior](.agents/skills/verify-and-merge/SKILL.md#targeted-repair-recheck) on the new commit and verify current CI. Project limits take precedence over this schedule. Phase 1 #28 allows one repair pass. A High finding
+After each fix, independently [recheck the findings and affected behavior](.agents/skills/verify-and-merge/SKILL.md#targeted-repair-recheck) on the new commit and verify current CI. Project limits take precedence over this schedule. The original #28 pilot is historical. Dashboard roadmap work has a three-pass ceiling. A High finding
 remaining after pass 3 pauses the affected delivery for the developer. Open or
 reuse a linked issue for every other unresolved finding without granting readiness.
 Required acceptance criteria, review, CI and branch protections always apply.
 
 ## Dashboard delivery
 
-Only [Phase 1 issue #28](https://github.com/allen141/Codex-orchestration/issues/28) of the [approved revision 2 plan](docs/issues/session-dashboard-plan.md) is released. Stop for owner review of the historical preview. The [previous dashboard plan](docs/issues/dashboard.md) remains held. No merge, live integration or deployment is authorized.
+The [approved dashboard roadmap](docs/issues/dashboard-release.md) supersedes the private-only #28 pilot. Only the enumerated dashboard revisions may progress. The [session dashboard plan](docs/issues/session-dashboard-plan.md) remains the design reference. Legacy issues and other repositories are held.
 
 The [Dashboard workflow](.github/workflows/dashboard.yml) runs on pull requests,
 merge groups and pushes to `main`. Protect `main` with a pull request rule,

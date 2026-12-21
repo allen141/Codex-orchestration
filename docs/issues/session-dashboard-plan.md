@@ -1,5 +1,7 @@
 # Dashboard implementation plan and first issue draft
 
+The historical pilot below records the original approval boundaries. [Dashboard release revision 1](dashboard-release.md) now governs execution, including live work and rollout.
+
 **Revision 2 · P0 · Planning only · December 2026**
 No release, dispatch, queue change or production action is authorized by this document.
 

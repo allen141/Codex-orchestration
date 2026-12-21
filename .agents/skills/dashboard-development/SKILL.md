@@ -5,7 +5,7 @@ description: Set up, run, test and review the Codex dashboard in this repository
 
 # Dashboard development
 
-Start at the assigned repository root. Check the revision, applicable AGENTS.md and assignment. Use the branch's [.github/workflows/dashboard.yml](../../../.github/workflows/dashboard.yml), [Python dependencies](../../../dashboard/requirements.txt) and [UI package scripts](../../../dashboard/ui/package.json) for exact versions and suites. Follow the release scope. Issue #28 covers a private historical preview only.
+Start at the assigned repository root. Check the revision, applicable AGENTS.md and assignment. Use the branch's [.github/workflows/dashboard.yml](../../../.github/workflows/dashboard.yml), [Python dependencies](../../../dashboard/requirements.txt) and [UI package scripts](../../../dashboard/ui/package.json) for exact versions and suites. Follow the release scope. The #28 procedure covers historical replay. Use the [dashboard release](../../../docs/issues/dashboard-release.md) for subsequent live work and controlled rollout. Test live operation separately from historical mode using actual authorized session metadata and the documented transition checks.
 
 ## Reuse before setup
 

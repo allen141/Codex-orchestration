@@ -93,7 +93,13 @@ class DashboardRegistration(unittest.TestCase):
                               ["substantial_architecture_change", "new_functionality"])
         self.assertTrue(policy["require_current_head_verdict"])
         self.assertTrue(policy["reuse_valid_evidence"])
-        self.assertEqual(REGISTRY["phase_one"]["review_repair_limit"], 1)
+        release = REGISTRY["dashboard_release"]
+        self.assertEqual(release["review_repair_limit"], 3)
+        self.assertEqual(release["max_workers"], 1)
+        self.assertEqual(release["repository"], REPOSITORY)
+        self.assertEqual(set(release["issues"]), set(map(str, range(30,39))))
+        self.assertEqual([p["repository"] for p in REGISTRY["projects"] if p["dispatch_enabled"]], [REPOSITORY])
+        self.assertEqual(REGISTRY["phase_one"]["status"], "superseded")
 
     def test_review_repair_schedule(self):
         policy = REGISTRY["review_repairs"]

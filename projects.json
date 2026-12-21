@@ -17,7 +17,7 @@
       ],
       "review_required": true,
       "merge_owner": "orchestrator",
-      "dispatch_enabled": true,
+      "dispatch_enabled": false,
       "post_merge_checks": [
         "Successful Application workflow on merged main commit, including publish",
         "Read-only production readiness and version checks per deployment runbook"
@@ -55,7 +55,7 @@
       },
       "post_merge_checks": [
         "Verify dashboard-tests in the Dashboard workflow on the merged main commit.",
-        "Verify the delivered issue criteria on that commit. For deployed increments, verify the release, read-only collection and service health on Unraid before closing delivery."
+        "Verify acceptance on merged main. Before closing deployed increments verify image, private access, read-only source accuracy, freshness, health and rollback readiness."
       ],
       "dashboard": {
         "revision": 3,
@@ -117,11 +117,19 @@
       "default_implementation": "implementation",
       "review": "independent_review",
       "speed": "standard",
-      "apply_on": ["dispatch", "resume"]
+      "apply_on": [
+        "dispatch",
+        "resume"
+      ]
     },
     "paid_fallback": false,
     "administrative_recovery": {
-      "eligible": ["review_turn_context_unconfirmed", "required_plan_unavailable", "worker_ownership_conflict", "historical_sources_unavailable"],
+      "eligible": [
+        "review_turn_context_unconfirmed",
+        "required_plan_unavailable",
+        "worker_ownership_conflict",
+        "historical_sources_unavailable"
+      ],
       "evidence": "exact_thread_and_turn_context",
       "max_corrective_resumes_per_assignment": 1,
       "same_owner_only": true,
@@ -145,8 +153,18 @@
       "collect_local_command_results": true,
       "finish_independent_work_before_blocking": true,
       "scheduled_wakeups": false,
-      "events": ["candidate", "blocked", "review_result", "verification_result"],
-      "delivery": ["thread/resume", "turn/start"]
+      "events": [
+        "candidate",
+        "blocked",
+        "review_result",
+        "verification_result",
+        "ci_completed"
+      ],
+      "delivery": [
+        "thread/resume",
+        "turn/start",
+        "turn/steer"
+      ]
     },
     "fresh_session_per_issue": true
   },
@@ -155,16 +173,30 @@
     "reuse_independent_reviewer": true,
     "recheck": {
       "repair_scope": "targeted",
-      "full_review_triggers": ["substantial_architecture_change", "new_functionality"],
+      "full_review_triggers": [
+        "substantial_architecture_change",
+        "new_functionality"
+      ],
       "require_current_head_verdict": true,
       "reuse_valid_evidence": true
     },
     "fix_passes": [
-      ["high", "medium", "low"],
-      ["high", "medium"],
-      ["high"]
+      [
+        "high",
+        "medium",
+        "low"
+      ],
+      [
+        "high",
+        "medium"
+      ],
+      [
+        "high"
+      ]
     ],
-    "pause_and_escalate_after_last_pass": ["high"],
+    "pause_and_escalate_after_last_pass": [
+      "high"
+    ],
     "open_issue_per_unfixed_finding": true
   },
   "execution": {
@@ -227,7 +259,7 @@
       "reasoning_effort": "low"
     }
   },
-  "priority_override": "Developer release for dashboard Phase 1 only, issue #28 revision 2. Dashboard revision 3 D01–D07 and all other work remain paused, including ready #5, #26 and PR #23. No automatic progression. Use phase_one below and the durable claim. Stop for owner review before live data, merge or deployment.",
+  "priority_override": "Only the approved dashboard roadmap in dashboard_release can advance. Retain holds on legacy dashboard revision 3 D01–D07, PR #23, #26, Meal Tracker and all unrelated work. The #28 pilot record is historical.",
   "phase_one": {
     "repository": "allen141/Codex-orchestration",
     "issue": 28,
@@ -240,6 +272,72 @@
     "live_data": false,
     "merge": false,
     "deploy": false,
-    "auto_restart": false
+    "auto_restart": false,
+    "status": "superseded"
+  },
+  "dashboard_release": {
+    "repository": "allen141/Codex-orchestration",
+    "revision": 1,
+    "policy": "docs/issues/dashboard-release.md",
+    "design": "docs/issues/session-dashboard-plan.md",
+    "max_workers": 1,
+    "review_repair_limit": 3,
+    "live_data": true,
+    "protected_merge": true,
+    "controlled_deploy": true,
+    "automatic_rollback": true,
+    "issues": {
+      "30": {
+        "revision": 1,
+        "depends_on": []
+      },
+      "31": {
+        "revision": 1,
+        "depends_on": []
+      },
+      "32": {
+        "revision": 1,
+        "depends_on": []
+      },
+      "33": {
+        "revision": 1,
+        "depends_on": []
+      },
+      "34": {
+        "revision": 1,
+        "depends_on": [
+          30,
+          31,
+          32,
+          33
+        ]
+      },
+      "35": {
+        "revision": 1,
+        "depends_on": [
+          34
+        ]
+      },
+      "36": {
+        "revision": 1,
+        "depends_on": [
+          35
+        ]
+      },
+      "37": {
+        "revision": 1,
+        "depends_on": [
+          36
+        ]
+      },
+      "38": {
+        "revision": 1,
+        "depends_on": [
+          37
+        ]
+      }
+    },
+    "optional_low": "defer_with_evidence",
+    "ci_events": "on_handoff"
   }
 }
