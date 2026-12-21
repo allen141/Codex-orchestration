@@ -185,5 +185,19 @@
       "reasoning_effort": "low"
     }
   },
-  "priority_override": "Developer priority override: Until the read-only orchestration dashboard D01\u2013D07 revision 3 in docs/issues/dashboard.md (including historical agent launch trees) is delivered and verified, devote all available development effort exclusively to it. Start with D01, work in dependency order and advance independent dashboard tasks when blocked. Suspend unrelated new work even during holds. Preserve monitoring, existing ownership, production holds and required safety repairs. Reconcile and report missing repository, registration, readiness or capacity with recommended action. Do not self-approve or bypass ready, review, CI, reserve or deployment gates. Resume ordinary scheduling only after verified completion."
+  "priority_override": "Developer release for dashboard Phase 1 only, issue #28 revision 2. Dashboard revision 3 D01–D07 and all other work remain paused, including ready #5, #26 and PR #23. No automatic progression. Use phase_one below and the durable claim. Stop for owner review before live data, merge or deployment.",
+  "phase_one": {
+    "repository": "allen141/Codex-orchestration",
+    "issue": 28,
+    "revision": 2,
+    "spec": "docs/issues/session-dashboard-plan.md",
+    "max_workers": 1,
+    "review_repair_limit": 1,
+    "mode": "isolated_historical_preview",
+    "stop_at": "owner_review",
+    "live_data": false,
+    "merge": false,
+    "deploy": false,
+    "auto_restart": false
+  }
 }

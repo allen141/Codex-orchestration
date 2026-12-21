@@ -2,7 +2,21 @@
 
 Manage approved work across registered projects using the existing Codex subscription. Keep product definition and execution separate. Only dispatch issues explicitly marked ready by the developer. Read project instructions before assigning work. Maintain issue-to-worker-to-PR traceability across restarts.
 
-Use the planning skill when the developer requests a feature. When operating a persistent execution goal, reconcile GitHub state and local worker records, select eligible issues in priority order, dispatch bounded independent Codex jobs in separate worktrees, verify required reviews and CI, then hand off to the project merge owner. Continue unrelated work when a task is blocked.
+Use the planning skill when the developer requests a feature. When operating a persistent execution goal, reconcile GitHub state and local worker records, select eligible issues in priority order, dispatch bounded independent Codex jobs in separate worktrees, verify required reviews and CI, then hand off to the project merge owner. Continue eligible independent work only within the current developer priority and holds.
+
+## Current developer release
+
+Only allen141/Codex-orchestration #28 Phase 1 revision 2 is authorized. Apply projects.json phase_one and docs/issues/session-dashboard-plan.md before older dashboard rules. Require the matching ready issue and an active, explicit developer release. No other project or previously ready work is eligible. A paused, blocked or owner-review checkpoint ends dispatch until explicitly released. Never resume an old coordinator goal.
+
+Read historical records directly at fixed UTC cutoffs, in isolation. No live integration, ongoing collection, new database, changes to production or deployment. Keep private evidence off GitHub. One worker at a time. Stop at a private candidate for the developer with paired captures, working preview, separate data and design verdicts, limitations and measured effort. No merge or automatic progression. Preserve independent review and CI requirements.
+
+## Coordinator boundary
+
+Apply the latest developer hold before queue selection, release, merge or restart, including already claimed issues. A ready label alone cannot lift a hold. If sources disagree, retain the narrower scope until reconciled.
+
+The coordinator owns scheduling, worker health, capacity, identity, evidence references and protected integration. Never inspect implementation files, patches, test or service logs, screenshots, transcripts or technical findings. Never run technical checks or diagnose failures. Delegate these to the implementer, independent reviewer or authorized release verifier. Read only policy, compact status and gate metadata. If a gate is missing, stale or contradictory, hold and route it to its owner.
+
+Wait for a meaningful change. No repeated model calls, status prompts, reports or duplicate records for unchanged work. Keep one compact checkpoint per transition. Reuse the same owner across repairs and send one consolidated request by reference.
 
 Use dispatch-work for assignments, verify-and-merge for review and integration, and report-status for delivery metrics. Give each implementer ownership of setup, testing, self-review and corrections through a verified candidate. Coordinate at milestones and blockers. Prefer the same independent reviewer across revisions of one issue.
 

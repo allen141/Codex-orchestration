@@ -67,12 +67,7 @@ Required acceptance criteria, review, CI and branch protections always apply.
 
 ## Dashboard delivery
 
-The [dashboard plan](docs/issues/dashboard.md) tracks the approved GitHub issues.
-Start with [D01](https://github.com/allen141/Codex-orchestration/issues/1).
-Before each dispatch, match the approved scope and `ready` event to the current
-issue, check that its dependencies passed post-merge verification, and reconcile
-the worker slot and both subscription windows. Keep the existing production
-holds and safety monitoring in place throughout dashboard delivery.
+Only [Phase 1 issue #28](https://github.com/allen141/Codex-orchestration/issues/28) of the [approved revision 2 plan](docs/issues/session-dashboard-plan.md) is released. Stop for owner review of the historical preview. The [previous dashboard plan](docs/issues/dashboard.md) remains held. No merge, live integration or deployment is authorized.
 
 The [Dashboard workflow](.github/workflows/dashboard.yml) runs on pull requests,
 merge groups and pushes to `main`. Protect `main` with a pull request rule,

@@ -1,3 +1,5 @@
+> Historical scope only. Automatic progression is suspended. Follow the [Phase 1 release](session-dashboard-plan.md) and projects.json.
+
 # Read-only orchestration dashboard · Revision 3
 
 The developer approved revision 3 of D01–D07. Release each issue with `ready` after its dependencies pass post-merge verification. If an issue is blocked, continue with other eligible dashboard work. Keep the dashboard optional and independent of orchestration.
