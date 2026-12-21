@@ -116,6 +116,25 @@ class DirectHistoryTests(unittest.TestCase):
             self.claim["rollback_baseline"][key] = "/artifacts/" + str(path.relative_to(self.root))
         self.assertEqual(self.snapshot()["rows"][0]["status"], "Rolled back")
 
+    def test_reported_rollback_and_observed_deployment(self):
+        self.merge()
+        path = self.root / "controlled-delivery-fixture" / "release-5-bbbbbbbbbbbb.json"
+        path.parent.mkdir()
+        image = "ghcr.io/allen141/codex-dashboard@sha256:" + "d" * 64
+        self.claim["rollout_evidence"] = "/artifacts/" + str(path.relative_to(self.root))
+        record = {"issue": 5, "sha": MERGE, "image": image, "updated_at": CUTOFF, "phase": "rolled_back"}
+        path.write_text(json.dumps(record))
+        self.assertEqual(self.snapshot()["rows"][0]["status"], "Rollback reported")
+        self.assertEqual(self.snapshot(LATER)["rows"][0]["status"], "Verified merge")
+        record.update({"phase": "deployed", "verified_at": CUTOFF, "samples": [
+            {"container": image, "/health": {"status": "ok", "database_present": True, "at": stamp}}
+            for stamp in (LATER, CUTOFF)]})
+        path.write_text(json.dumps(record))
+        self.assertEqual(self.snapshot()["rows"][0]["release"], "Deployment verified")
+        record["samples"][0]["container"] = "different image"
+        path.write_text(json.dumps(record))
+        self.assertEqual(self.snapshot()["rows"][0]["release"], "Held")
+
     def test_explicit_prior_revision_and_missing_source(self):
         self.claim["worker_history"] = [{
             "repository": REPO, "issue": 5, "revision": 1, "pr": 7, "commit": HEAD,

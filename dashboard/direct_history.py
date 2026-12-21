@@ -81,6 +81,8 @@ def receipt(root, reference, kind):
             return {}
         if kind == "rollback" and relative[-1] != "gates.json":
             return {}
+        if kind == "release" and not re.fullmatch(r"release-[0-9]+-[0-9a-f]+\.json", relative[-1]):
+            return {}
         path = root.joinpath(*relative)
         if path.resolve() != root.resolve().joinpath(*relative):
             return {}
@@ -336,6 +338,33 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
         add("Release", "Held", merge_head, merge_pr, verification_effective, verification_at, "Verified promotion hold", merge=merge)
     elif matched_merge and claim.get("deployment_status") in ("held_for_38", "blocked_before_switch"):
         add("Release", "Held", merge_head, merge_pr, snapshot_at, snapshot_at, "Release status record", merge=merge)
+
+    # Legacy operator receipts contain independent container/health samples.
+    # They establish a deployment observation, or an earlier reported rollback,
+    # even when the independent rollback verification happened much later.
+    rollout = receipt(artifacts, claim.get("rollout_evidence"), "release")
+    if matched_merge and rollout.get("issue") == issue and rollout.get("sha") == merge:
+        observed = timestamp(rollout.get("updated_at"))
+        deployed_at = timestamp(rollout.get("verified_at"))
+        image = rollout.get("image")
+        image_valid = (isinstance(image, str) and
+                       re.fullmatch(r"ghcr.io/allen141/codex-dashboard@sha256:[0-9a-f]{64}", image))
+        if rollout.get("phase") == "rolled_back" and image_valid:
+            add("Release", "Rollback reported", merge_head, merge_pr, observed, observed,
+                "Operator rollout receipt", merge=merge)
+        elif rollout.get("phase") == "deployed" and image_valid and deployed_at and observed:
+            samples = records_at(rollout, "samples")
+            healthy = []
+            for sample in samples:
+                health = object_at(sample, "/health")
+                checked = timestamp(health.get("at"))
+                if (checked and checked <= deployed_at and health.get("status") == "ok"
+                        and health.get("database_present") is True and health.get("error") is None
+                        and isinstance(sample.get("container"), str) and image in sample["container"]):
+                    healthy.append(checked)
+            if len(set(healthy)) >= 2:
+                add("Release", "Deployment verified", merge_head, merge_pr, deployed_at, observed,
+                    "Operator deployment health receipt", merge=merge)
 
     # The rollback baseline records independent approval of the restored image.
     # Its referenced operator and independent gate receipts must agree on the
