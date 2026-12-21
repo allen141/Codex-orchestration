@@ -141,6 +141,9 @@ def legacy_ci(ci):
             or ci.get("required") != ["dashboard-tests"] or not timestamp(ci.get("verified_at"))
             or ci.get("passed") is not True or ci.get("status") not in (None, "passed")
             or run.get("name") != "Dashboard" or not number(run.get("id"))
+            or run.get("head_sha", head) != head or run.get("event", "pull_request") != "pull_request"
+            or run.get("repo", REPO) != REPO
+            or run.get("path", ".github/workflows/dashboard.yml") != ".github/workflows/dashboard.yml"
             or ci.get("run_url") not in (None, f"https://github.com/{REPO}/actions/runs/{run.get('id')}")):
         return {}
     jobs = records_at(ci, "jobs")
@@ -446,6 +449,8 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
         if not pr:
             continue
         result = ci_result(ci, head, "main" if event == "push" else claim.get("branch"), pr, event)
+        if result is None:
+            gap()
         if not number(ci.get("id")):
             continue
         if ci.get("receipt_only"):
@@ -483,6 +488,7 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
         and verifier and verification_turn and (verifier, verification_turn) == turn_identity(checkpoint)
         and verifier not in worker_ids
         and verification.get("sha") == checkpoint.get("sha") == merge
+        and checkpoint.get("approved_pr_sha", merge_head) == merge_head
         and record_pr(checkpoint) == merge_pr
         and (not any(verification.get(field) is not None for field in ("pr", "pr_number"))
              or record_pr(verification) == merge_pr)
@@ -493,9 +499,12 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
              claim.get("delivery_verified") is True and verification.get("status") == "verification_result")
         and (verification.get("verdict") == "pass" or verification.get("status") in ("verified", "verification_result")))
     if verification_pass:
+        verifier_assignment = object_at(claim, "verification_intent")
+        attempt = verification.get("attempt")
+        if not attempt and turn_identity(verifier_assignment) == (verifier, verification_turn) and verifier_assignment.get("sha") == merge:
+            attempt = verifier_assignment.get("attempt")
         add("Verification", "Passed", merge_head, merge_pr, verification_effective, verification_at,
-            "Merged-main verification", worker=verifier, turn=verification_turn,
-            attempt=verification.get("attempt") or object_at(claim, "verification_intent").get("attempt"), merge=merge)
+            "Merged-main verification", worker=verifier, turn=verification_turn, attempt=attempt, merge=merge)
         published = object_at(claim, "published_image")
         digest = image_digest(published.get("image_digest"))
         push = object_at(claim, "post_merge_ci")
@@ -630,6 +639,8 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
         digest = image_digest(image.rsplit("@", 1)[-1]) if isinstance(image, str) and image.startswith("ghcr.io/allen141/codex-dashboard@") else None
         confirmed = (restored and digest and independent.get("protected_image") == image
                      and independent.get("deployed_sha") in (None, restored)
+                     and operator.get("protected_image") in (None, image)
+                     and operator.get("deployed_sha") in (None, restored)
                      and operator.get("head") == merge_head and independent.get("head") == merge
                      and operator.get("merge_sha") == independent.get("merge_sha") == merge
                      and independent.get("verdict") == "APPROVE"

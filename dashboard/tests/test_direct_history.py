@@ -230,6 +230,9 @@ class DirectHistoryTests(unittest.TestCase):
         after = self.snapshot()["rows"][0]
         self.assertEqual(after["stages"]["CI"], "Passed")
         self.assertEqual(after["stages"]["Review"], "Changes requested")
+        self.claim["ci"]["run"]["head_sha"] = MERGE
+        self.assertNotIn("CI", self.snapshot()["rows"][0]["stages"])
+        del self.claim["ci"]["run"]["head_sha"]
         self.claim["ci"]["candidate_sha"] = MERGE
         self.assertTrue(self.snapshot()["coverage_incomplete"])
         self.assertNotIn("CI", self.snapshot()["rows"][0]["stages"])
