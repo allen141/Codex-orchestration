@@ -135,6 +135,9 @@
       "end_turn_after_dispatch": true,
       "polling": false,
       "blocking_waits": false,
+      "wait_scope": "other_sessions_and_external_ci",
+      "collect_local_command_results": true,
+      "finish_independent_work_before_blocking": true,
       "scheduled_wakeups": false,
       "events": ["candidate", "blocked", "review_result", "verification_result"],
       "delivery": ["thread/resume", "turn/start"]

@@ -57,18 +57,11 @@ Only after a failed review launch, verify the plan, detached HEAD and private ch
 
 ## Worker notification protocol
 
-1. At dispatch and every resume, pass the coordinator App thread ID from the verified assignment, the claim path, assigned worker role and thread, revision, checkpoint path and this protocol. Include it explicitly when the worker checkout has older instructions. Persist the recipient before dispatch. The launch receipt ends the coordinator turn. No status loops, blocking waits, polling, watchdogs, timers or scheduled wakeups in any session.
+1. At dispatch and every resume, pass the coordinator App thread ID from the verified assignment, the claim path, assigned worker role and thread, revision, checkpoint path and this protocol. Include it explicitly when the worker checkout has older instructions. Persist the recipient before dispatch. The launch receipt ends the coordinator turn. No monitoring other sessions, timers, watchers or scheduled wakeups. If one finding is blocked, finish every independent fix and check. Document the dependency and remaining gaps. Never claim a blocked gate passed. Run your own builds, tests and browser checks to completion, collect exit codes and diagnose failures. The prohibition on waiting applies to monitoring other chats and external CI. It does not apply to collecting results from your own commands.
 2. On candidate, blocker, independent verdict or verification result, atomically save the compact checkpoint first. Use a unique stable transition ID for this outcome. Include the worker turn, role, issue revision, SHA where applicable, gate flags and evidence reference. Progress stays in the worker session. A required developer decision is a blocker.
-3. As the final tool action, use the existing local Codex App server with normal permissions. Use the assigned coordinator ID only. Initialize the client, send thread/resume for that ID to load its context, then turn/start for the same ID containing only the checkpoint notice. A normal worker turn ending does not send a notification. Do not create or fork a coordinator. Do not read its chat, change its settings or wait for a reply.
+3. For #28 use the trusted policy checkout’s [one-shot sender](scripts/notify.py) as the final tool action. Dispatch the absolute command `/usr/bin/python3 -I -B <policy-checkout>/.agents/skills/dispatch-work/scripts/notify.py` with the assignment. Run from the assigned worktree. The native worker sandbox blocks the App socket. Request automatic review via `require_escalated` for this exact command only. No broad prefix, manual fallback or ad hoc socket script. Keep the checkout outside worker write access. The sender verifies identity and checkpoint and uses the registered coordinator only. Other projects must bind a sender to their own verified assignment before dispatch.
 
-   Example App requests after initialization, with placeholders filled from the assignment and checkpoint:
-
-   ```json
-   {"id":2,"method":"thread/resume","params":{"threadId":"<coordinator>"}}
-   {"id":3,"method":"turn/start","params":{"threadId":"<coordinator>","input":[{"type":"text","text":"<repository> #<issue> r<revision> <role> <event> <transition_id>. Reconcile the assigned checkpoint once."}]}}
-   ```
-
-4. Preserve the returned turn ID as a delivery receipt when available. If denied, unavailable or uncertain, retain the checkpoint, surface the failure to the developer in the worker's final response and end. Never blindly resend or start a watcher. A crash before the send requires reconciliation on the next authorized event or manual request.
+4. Require an accepted receipt with the coordinator turn ID. Preserve the state directory receipt and checkpoint. An uncertain send is never a reason to resend blindly. If busy, denied, uncertain or unavailable, end with an explicit delivery failure and checkpoint location. At the next authorized event reconcile any ended turns, unprocessed checkpoints and delivery receipts before trusting running flags. Release stale slots. After transport or permission changes test from the actual worker thread under its assigned profile. Arm one probe in the claim with sender and prior turn, run the sender with `--probe`, verify effective turn permissions and match the returned coordinator turn to WAKE_OK. Disarm before resuming work.
 5. On wake, treat the notice as a hint. Under the issue lock reconcile the assigned checkpoint, worker and turn identity, revision, head, current holds and capacity. Ignore stale or processed IDs. Persist the transition and intended action before dispatch and recover by identity on interruption. Reconcile any other pending checkpoints once for concurrent notices. A callback may arrive before the sender's turn closes. Respect worker limits and end if no safe action is possible. Do not poll for termination, new work, approvals or CI.
 
 ## Compact checkpoint
@@ -100,7 +93,7 @@ Record model, effort, rationale and available usage evidence per turn. Favor tot
 
 ## Worker instructions
 
-Give the worker the role, approved outcome, constraints, worktree, reference and evidence paths, acceptance checks and notification target. Keep registry reconciliation, permission metadata, retry accounting and worker allocation with the dispatcher. Send only the relevant role instructions from AGENTS.md and the notification contract.
+Give the worker the role, approved outcome, constraints, worktree, reference and evidence paths, acceptance checks and notification target. Keep registry reconciliation, permission metadata, retry accounting and worker allocation with the dispatcher. Pass the independent-work and local command completion rules explicitly, including on resume. Send the relevant role instructions and the notification contract.
 
 The worker independently resolves local setup, path, toolchain, dependency, fixture, browser and test issues. Allow in-scope retries within budget without intermediate approval or coordinator involvement. The reviewer may correct their own setup and checks but must leave the candidate unchanged. Keep required review, privacy and release gates intact.
 
