@@ -1,11 +1,12 @@
 """Read-only HTTP interface over the D01 SQLite history store."""
 import asyncio
+import json
 import os
 import sqlite3
 import threading
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -213,6 +214,9 @@ async def scheduled_github():
 
 @asynccontextmanager
 async def lifespan(_app):
+    if os.getenv("HISTORICAL_PREVIEW") == "1":
+        yield
+        return
     from history.collector import connect
     Path(DB).parent.mkdir(parents=True, exist_ok=True)
     initializer=connect(DB); initializer.close()
@@ -226,6 +230,126 @@ async def lifespan(_app):
 
 app = FastAPI(title="Codex read-only dashboard", lifespan=lifespan)
 
+def _historical_assignment(thread_id, cutoff):
+    """Return only time-bounded role/issue links for an allowlisted thread."""
+    root = Path(STATE)
+    best = None
+    def walk(value):
+        nonlocal best
+        if isinstance(value, dict):
+            observed = None
+            for key in ("started_at", "requested_at", "at"):
+                candidate = value.get(key)
+                if isinstance(candidate, str):
+                    try: observed = datetime.fromisoformat(candidate.replace("Z", "+00:00")); break
+                    except ValueError: pass
+            if observed and observed <= cutoff:
+                role = value.get("role")
+                issue = value.get("issue")
+                linked = value.get("thread_id") == thread_id or value.get("worker_session_id") == thread_id
+                if linked and role:
+                    candidate = (observed, str(role), issue if isinstance(issue, int) else None)
+                    if best is None or candidate[0] >= best[0]: best = candidate
+                if value.get("reviewer_session_id") == thread_id:
+                    candidate = (observed, "independent_review", issue if isinstance(issue, int) else None)
+                    if best is None or candidate[0] >= best[0]: best = candidate
+                if value.get("coordinator_session_id") == thread_id:
+                    candidate = (observed, "coordinator", None)
+                    if best is None or candidate[0] >= best[0]: best = candidate
+            for child in value.values(): walk(child)
+        elif isinstance(value, list):
+            for child in value: walk(child)
+    try:
+        for file in (root / "codex_orchestration-5.json", root / "coordinator.json"):
+            try:
+                with file.open() as handle: walk(json.load(handle))
+            except (OSError, ValueError): continue
+    except OSError: return None, None
+    if not best: return None, None
+    return best[1], best[2]
+
+def _historical_context(cutoff):
+    """Read bounded, time-stamped queue, hold, CI and capacity records."""
+    def parse(value):
+        try: return datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else None
+        except ValueError: return None
+    root = Path(STATE)
+    try:
+        with (root / "coordinator.json").open() as handle: state = json.load(handle)
+    except (OSError, ValueError): return {"queue": None, "holds": [], "checks": None, "capacity": None}
+    queue_at = parse(state.get("last_queue_poll_at"))
+    queue = None
+    unclaimed = state.get("queue", {}).get("dashboard", {}).get("unclaimed")
+    if queue_at and queue_at <= cutoff and isinstance(unclaimed, list):
+        queue = {"unclaimed": len(unclaimed), "observed_at": queue_at.isoformat().replace("+00:00", "Z"), "age_seconds": max(0, int((cutoff - queue_at).total_seconds()))}
+    holds = []
+    issues = state.get("issue_records", {})
+    for number, key, start_key in ((5, "release_intervention", "started_at"), (6, "integration_hold", "at")):
+        record = issues.get(f"allen141/Codex-orchestration#{number}", {}).get(key, {})
+        started = parse(record.get(start_key)); ended = parse(record.get("ended_at"))
+        if started and started <= cutoff and (ended is None or ended > cutoff):
+            holds.append({"issue": number, "kind": "release hold" if number == 5 else "integration hold", "since": started.isoformat().replace("+00:00", "Z")})
+    sources = []
+    for number in (4, 5, 6, 20):
+        record = issues.get(f"allen141/Codex-orchestration#{number}")
+        if isinstance(record, dict): sources.append((number, record))
+        try:
+            with (root / f"codex_orchestration-{number}.json").open() as handle: sources.append((number, json.load(handle)))
+        except (OSError, ValueError): pass
+
+    lower = cutoff - timedelta(hours=2)
+    checks = {}
+    usage_samples = {}
+    for number, source in sources:
+        def walk(value):
+            if isinstance(value, dict):
+                verified = parse(value.get("verified_at"))
+                jobs = value.get("jobs")
+                if verified and lower <= verified <= cutoff and isinstance(jobs, list):
+                    for job in jobs:
+                        if not isinstance(job, dict) or job.get("name") != "dashboard-tests" or job.get("status") != "completed" or job.get("conclusion") != "success": continue
+                        run = value.get("run_id") or value.get("id") or value.get("head_sha") or "unknown"
+                        signature = (str(run), verified.isoformat(), str(job.get("name")))
+                        if signature in checks and checks[signature]["issue"] != number: checks[signature]["issue"] = None
+                        else: checks[signature] = {"at": verified.isoformat().replace("+00:00", "Z"), "issue": number, "result": "passed"}
+                checked = parse(value.get("checked_at"))
+                primary = value.get("primary")
+                if checked and checked <= cutoff and isinstance(primary, dict) and value.get("source") == "native app-server account/rateLimits/read":
+                    if primary.get("window_minutes") == 10080 and isinstance(primary.get("used_percent"), (int, float)):
+                        reset = primary.get("resets_at")
+                        try: reset_at = datetime.fromtimestamp(reset, timezone.utc).isoformat().replace("+00:00", "Z") if isinstance(reset, (int, float)) else None
+                        except (OverflowError, OSError, ValueError): reset_at = None
+                        usage_samples[checked.isoformat()] = {"observed_at": checked.isoformat().replace("+00:00", "Z"), "weekly_used_percent": primary["used_percent"], "weekly_window_minutes": 10080, "weekly_resets_at": reset_at, "five_hour_available": bool(value.get("secondary", {}).get("available")) if isinstance(value.get("secondary"), dict) else False, "five_hour_used_percent": value.get("secondary", {}).get("used_percent") if isinstance(value.get("secondary"), dict) else None}
+                for child in value.values(): walk(child)
+            elif isinstance(value, list):
+                for child in value: walk(child)
+        walk(source)
+    check_events = sorted(checks.values(), key=lambda event: event["at"])
+    latest_usage = max(usage_samples.values(), key=lambda sample: sample["observed_at"]) if usage_samples else None
+    if latest_usage:
+        observed = parse(latest_usage["observed_at"])
+        latest_usage["age_seconds"] = max(0, int((cutoff - observed).total_seconds()))
+    return {"queue": queue, "holds": holds,
+            "checks": {"dashboard_tests_success": len(check_events), "window_start_utc": lower.isoformat().replace("+00:00", "Z"), "window_end_utc": cutoff.isoformat().replace("+00:00", "Z"), "events": check_events, "coverage": "deduplicated timestamped dashboard-tests successes from existing issue CI histories"},
+            "capacity": {"weekly": latest_usage, "five_hour": None, "coverage": "weekly value uses latest native account sample at or before cutoff; five-hour utilization was not reported"}}
+
+def _historical_activity(history, thread_ids, cutoff_ms):
+    labels = (("backup", "Backup check"), ("sqlite", "SQLite check"), ("rollback", "Rollback operation"), ("pytest", "Test run"), ("unittest", "Test run"), ("npm test", "Test run"))
+    events = []
+    for index, thread_id in enumerate(thread_ids):
+        for at_ms, item_json in history.execute("SELECT created_at_ms,item_json FROM thread_items WHERE thread_id=? AND item_type='commandExecution' AND created_at_ms<=? ORDER BY created_at_ms DESC LIMIT 120", (thread_id, cutoff_ms)):
+            try: item = json.loads(item_json)
+            except (TypeError, ValueError): continue
+            command = item.get("command", "")
+            if isinstance(command, list): command = " ".join(str(part) for part in command)
+            if not isinstance(command, str): continue
+            lower = command.lower(); label = next((name for token, name in labels if token in lower), None)
+            if not label: continue
+            code = item.get("exitCode")
+            events.append({"session": f"session-{index + 1}", "at": datetime.fromtimestamp(at_ms/1000, timezone.utc).isoformat().replace("+00:00", "Z"), "operation": label, "result": "passed" if code == 0 else "failed" if isinstance(code, int) else "unconfirmed"})
+    unique = {(e["session"], e["at"], e["operation"]): e for e in events}
+    return sorted(unique.values(), key=lambda e: e["at"])[-6:]
+
 @app.get("/health")
 def health():
     try:
@@ -238,12 +362,47 @@ def health():
     healthy = usable and local_age is not None and local_age <= 60 and github_age is not None and github_age <= 600 and not refresh["local_error"] and not refresh["github_error"]
     return JSONResponse({"status": "ok" if healthy else "degraded", "database_present": Path(DB).is_file(), "local_age_seconds": local_age, "github_age_seconds": github_age, "error": refresh["error"], "at": now()}, status_code=200 if healthy else 503)
 
+@app.get("/api/historical/overview")
+def historical_overview(step: int = 0):
+    """Allowlisted, fixed-cutoff preview over selected source threads."""
+    from datetime import datetime, timezone
+    if os.getenv("HISTORICAL_PREVIEW") != "1": raise HTTPException(status_code=404, detail="Historical preview is disabled")
+    cutoffs = ["2026-12-20T20:24:30Z", "2026-12-20T23:49:30Z", "2026-12-20T23:58:30Z", "2026-12-21T00:03:00Z"]
+    if step < 0 or step >= len(cutoffs): raise HTTPException(status_code=404, detail="Unknown checkpoint")
+    codex_home = Path(os.getenv("CODEX_HOME", str(Path.home() / ".codex")))
+    state_path = Path(os.getenv("CODEX_STATE_DB", str(codex_home / "state_5.sqlite")))
+    history_path = Path(os.getenv("CODEX_HISTORY_DB", str(codex_home / "thread_history_1.sqlite")))
+    if not state_path.is_file() or not history_path.is_file(): raise HTTPException(status_code=503, detail="Historical source unavailable")
+    cutoff = datetime.fromisoformat(cutoffs[step].replace("Z", "+00:00")); cutoff_ms=int(cutoff.timestamp()*1000); cutoff_s=int(cutoff.timestamp())
+    threads = [value.strip() for value in os.getenv("HISTORICAL_THREAD_IDS", "").split(",") if value.strip()]
+    if len(threads) != 4: raise HTTPException(status_code=503, detail="Historical source scope unavailable")
+    try:
+        state=sqlite3.connect("file:"+str(state_path)+"?mode=ro",uri=True,timeout=1); history=sqlite3.connect("file:"+str(history_path)+"?mode=ro",uri=True,timeout=1)
+        try:
+            rows=[]
+            for i,tid in enumerate(threads):
+                meta=state.execute("SELECT created_at_ms,model,reasoning_effort,source FROM threads WHERE id=?",(tid,)).fetchone()
+                if not meta or (meta[0] is not None and meta[0]>cutoff_ms): continue
+                turns=history.execute("SELECT started_at,completed_at,status FROM thread_turns WHERE thread_id=? AND started_at IS NOT NULL AND started_at<=? ORDER BY started_at,rollout_ordinal",(tid,cutoff_s)).fetchall()
+                if not turns: continue
+                last=turns[-1]; opened=last[1] is None or last[1]>cutoff_s
+                if not opened: continue
+                safe_item=history.execute("SELECT max(created_at_ms) FROM thread_items WHERE thread_id=? AND created_at_ms<=? AND item_type IN ('userMessage','agentMessage','commandExecution','mcpToolCall')",(tid,cutoff_ms)).fetchone()[0]
+                elapsed=max(0,(cutoff_s-last[0]) if opened else ((last[1] or last[0])-last[0]))
+                role,issue=_historical_assignment(tid,cutoff)
+                role_label={"coordinator":"Coordinator","implementation":"Worker","independent_review":"Independent reviewer"}.get(role,"Interactive chat")
+                rows.append({"key":f"session-{i+1}","label":role_label,"issue":issue,"source":meta[3] or "Codex","status":"active at cutoff","last_event_utc":datetime.fromtimestamp(safe_item/1000,timezone.utc).isoformat().replace("+00:00","Z") if safe_item else None,"elapsed_seconds":elapsed,"turn_count":len(turns),"delegated":role=="implementation"})
+            return {"checkpoint":step,"cutoff_utc":cutoffs[step],"sessions":rows,"open_count":len(rows),"delegated_count":sum(r["delegated"] for r in rows),"activity":_historical_activity(history,threads,cutoff_ms),"context":_historical_context(cutoff),"source":"Codex SQLite and time-bounded orchestration records"}
+        finally: history.close(); state.close()
+    except sqlite3.Error as exc: raise HTTPException(status_code=503,detail="Historical source unavailable") from exc
+
 @app.get("/api/refresh")
 def refresh_status():
     return dict(refresh)
 
 @app.post("/api/refresh")
 def refresh_now():
+    if os.getenv("HISTORICAL_PREVIEW") == "1": raise HTTPException(status_code=404, detail="Refresh is disabled in historical preview")
     threading.Thread(target=collect, daemon=True).start()
     if GITHUB_REPOS: threading.Thread(target=collect_github, daemon=True).start()
     return dict(refresh)
@@ -491,8 +650,9 @@ def agents(project: Optional[str] = None, feature: Optional[str] = None, issue: 
             "context_only": False, "outside_filter": False})
     return result
 
-if Path(__file__).with_name("ui").is_dir():
-    if (Path(__file__).with_name("ui") / "assets").is_dir():
-        app.mount("/assets", StaticFiles(directory=Path(__file__).with_name("ui") / "assets"), name="assets")
+UI_DIST = Path(os.getenv("DASHBOARD_UI_DIST", str(Path(__file__).with_name("ui") / "dist")))
+if UI_DIST.is_dir():
+    if (UI_DIST / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=UI_DIST / "assets"), name="assets")
     @app.get("/")
-    def index(): return FileResponse(Path(__file__).with_name("ui") / "index.html")
+    def index(): return FileResponse(UI_DIST / "index.html")
