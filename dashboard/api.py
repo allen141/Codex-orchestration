@@ -1021,9 +1021,36 @@ def direct_project_views(request: Request, historical: bool = False, step: int =
         coordinator, claims = direct_projects.inputs(STATE, historical)
         if request.url.path.endswith("/capacity"):
             paths = filter(None, os.getenv("HISTORICAL_ORCHESTRATION_RECORDS", "").split(os.pathsep))
-            payload = direct_projects.capacity_snapshot(coordinator, claims, cutoff, historical, paths)
+            registry_path = os.getenv("DASHBOARD_PROJECT_REGISTRY")
+            registry = direct_projects.load(Path(registry_path)) if registry_path and not historical else None
+            payload = direct_projects.capacity_snapshot(coordinator, claims, cutoff, historical, paths, registry)
         else:
-            payload = direct_projects.project_snapshot(coordinator, claims, cutoff, historical)
+            ids = [value.strip() for value in os.getenv("HISTORICAL_THREAD_IDS", "").split(",") if value.strip()]
+            def projects(native_lookup=None):
+                return direct_projects.project_snapshot(coordinator, claims, cutoff, historical, ids, native_lookup)
+            if historical and len(ids) == len(set(ids)) == 4:
+                try:
+                    with closing(_source_connection(_codex_paths()[1])) as native:
+                        native.execute("BEGIN")
+                        def lookup(thread, turn):
+                            rows = native.execute(
+                                "SELECT started_at,completed_at,status FROM thread_turns "
+                                "WHERE thread_id=? AND turn_id=? LIMIT 2", (thread, turn)
+                            ).fetchall()
+                            if len(rows) != 1:
+                                return None
+                            started, ended, status = rows[0]
+                            if (type(started) not in (int, float)
+                                    or (ended is not None and type(ended) not in (int, float))
+                                    or (ended is None and status != "inProgress")):
+                                return None
+                            return (datetime.fromtimestamp(started, timezone.utc),
+                                    datetime.fromtimestamp(ended, timezone.utc) if ended is not None else None)
+                        payload = projects(lookup)
+                except (sqlite3.Error, OSError, ValueError, OverflowError):
+                    payload = projects()
+            else:
+                payload = projects()
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
     except (OSError, ValueError, TypeError, RecursionError, OverflowError):
         raise HTTPException(status_code=503, detail="Project observation unavailable") from None

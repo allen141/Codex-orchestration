@@ -375,6 +375,11 @@ mounted read-only. Set `CODEX_STATE_DB`, `CODEX_HISTORY_DB` and
 available from the same UI when its approved `HISTORICAL_THREAD_IDS` and
 optional historical evidence inputs are configured. `HISTORICAL_PREVIEW=1`
 continues to provide the fixed replay alone.
+For Capacity, optionally mount the current approved project registry read-only
+and set `DASHBOARD_PROJECT_REGISTRY` to that file. This supplies live dispatch
+policy independently of the timestamped account sample. If absent, current
+policy is unknown; historical replay always uses the policy recorded with its
+account observation.
 
 Direct mode queries the existing databases on demand. It starts no collector,
 initializes no dashboard database and disables legacy API routes and mutating

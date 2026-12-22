@@ -60,12 +60,86 @@ def legacy_holds(coordinator, cutoff):
     return holds
 
 
-def project_snapshot(coordinator, claims, cutoff, historical):
+def record_identity(record, issue, revision):
+    return (record.get("repository") == REPO and record.get("issue") == issue
+            and type(record.get("revision")) is int and record["revision"] == revision)
+
+
+def assignment_records(claim, issue, revision):
+    """Only coordinator-owned worker/reviewer history and named role records."""
+    if not number(revision):
+        return
+    for field, role in (("worker_history", "implementation"), ("review_history", "independent_review"),
+                        ("worker", "implementation"), ("reviewer", "independent_review"),
+                        ("review", "independent_review"), ("current_review", "independent_review")):
+        value = claim.get(field)
+        records = value if isinstance(value, list) and field.endswith("_history") else [value]
+        for record in records:
+            if (isinstance(record, dict) and record_identity(record, issue, revision)
+                    and record.get("role") == role and isinstance(record.get("thread_id"), str)
+                    and record["thread_id"] and isinstance(record.get("turn_id"), str) and record["turn_id"]):
+                yield record
+
+
+def historical_assignments(coordinator, claims, cutoff, thread_ids, native_lookup):
+    """Bind the approved issue and role to an exact native turn at the cutoff."""
+    if not native_lookup or len(set(thread_ids)) != 4:
+        return {}, set()
+    indexed = {}
+    known, incomplete = set(), set()
+    for issue in HISTORICAL_ISSUES:
+        claim = claims.get(issue, {})
+        summary = mapping(mapping(coordinator.get("issue_records")).get(f"{REPO}#{issue}"))
+        revision = claim.get("revision") if claim else summary.get("revision")
+        sources = [summary] if summary.get("revision") == revision else []
+        if record_identity(claim, issue, revision):
+            sources.append(claim)
+        for record in (record for source in sources for record in assignment_records(source, issue, revision)):
+            thread, turn = record["thread_id"], record["turn_id"]
+            if thread not in thread_ids:
+                continue
+            started = at(record.get("started_at"), cutoff)
+            if started is None:
+                if timestamp(record.get("started_at")) is None:
+                    incomplete.add(issue)
+                continue
+            known.add(issue)
+            ended = timestamp(record.get("ended_at"))
+            indexed.setdefault((thread, turn), set()).add((issue, record["role"], started, ended))
+    active = {}
+    for (thread, turn), bindings in indexed.items():
+        if len(bindings) != 1:
+            incomplete.update(item[0] for item in bindings)
+            continue
+        issue, role, started, ended = next(iter(bindings))
+        evidence = native_lookup(thread, turn)
+        if not evidence:
+            incomplete.add(issue)
+            continue
+        native_start, native_end = evidence
+        if (not native_start or native_start > cutoff or (native_end and native_end < native_start)
+                or (ended and ended < started)):
+            incomplete.add(issue)
+            continue
+        if native_end and native_end <= cutoff:
+            continue
+        if ended and ended <= cutoff:
+            # The claim records an end, but native metadata does not corroborate it.
+            incomplete.add(issue)
+            continue
+        active.setdefault(issue, []).append({"role": role, "started_at": iso(native_start)})
+    for rows in active.values():
+        rows.sort(key=lambda row: (row["started_at"], row["role"]))
+    return active, known - incomplete
+
+
+def project_snapshot(coordinator, claims, cutoff, historical, thread_ids=(), native_lookup=None):
     roadmap = mapping(coordinator.get("dashboard_release"))
     roadmap_at = at(roadmap.get("updated_at"), cutoff)
     approved = (not historical and roadmap.get("repository") == REPO
                 and roadmap.get("revision") == 1 and roadmap_at is not None)
     rows, holds = [], legacy_holds(coordinator, cutoff)
+    historical_active, assignment_known = historical_assignments(coordinator, claims, cutoff, thread_ids, native_lookup) if historical else ({}, set())
     verified = {}
     if approved:
         for issue, claim in claims.items():
@@ -92,7 +166,7 @@ def project_snapshot(coordinator, claims, cutoff, historical):
         claim = claims.get(issue, {})
         revision = claim.get("revision") if historical else ROADMAP[issue][0]
         status, observed, pr = "Unknown", None, None
-        waiting = []
+        waiting = [dep for dep in ROADMAP[issue][1] if dep not in verified] if approved and issue not in verified else []
         if issue in verified:
             observed, pr = verified[issue]
             status = "Verified increment"
@@ -105,6 +179,8 @@ def project_snapshot(coordinator, claims, cutoff, historical):
             t = at(claim.get("verified_at"), cutoff)
             if t and claim.get("post_merge_status") == "verified":
                 status, observed, pr = "Verification recorded", t, pr_number(claim.get("pr"))
+            if historical_active.get(issue):
+                status, observed = "Assigned", timestamp(historical_active[issue][-1]["started_at"])
         elif approved:
             worker = mapping(active.get(str(issue)))
             started = at(claim.get("started_at"), cutoff)
@@ -114,7 +190,6 @@ def project_snapshot(coordinator, claims, cutoff, historical):
                     and worker.get("turn_id") and worker.get("turn_id") == claim.get("turn_id")):
                 status, observed = "Assigned", started
             elif isinstance(ready, list) and issue in ready and claim.get("delivery_verified") is not True:
-                waiting = [dep for dep in ROADMAP[issue][1] if dep not in verified]
                 status, observed = ("Waiting for dependencies" if waiting else "Readiness recorded"), roadmap_at
             # Report a dated candidate independently of readiness. No stage is
             # promoted from an undated status string.
@@ -131,7 +206,9 @@ def project_snapshot(coordinator, claims, cutoff, historical):
         if issue in blocked:
             status, observed = blocked[issue]["status"], timestamp(blocked[issue]["observed_at"])
         rows.append({"issue": issue, "revision": revision if number(revision) and (not historical or observed) else None,
-                     "status": status, "observed_at": iso(observed), "pr": pr, "dependencies_pending": waiting})
+                     "status": status, "observed_at": iso(observed), "pr": pr, "dependencies_pending": waiting,
+                     **({"active_assignments": historical_active.get(issue, []),
+                         "assignment_coverage": "Observed" if issue in assignment_known else "Unknown"} if historical else {})})
     # Historical queue is an original dated snapshot. Never present the old
     # queue as the current release's ready-to-dispatch list.
     queue = None
@@ -155,34 +232,73 @@ def percent(value):
 def sample_windows(sample):
     windows = {}
     for key in ("primary", "secondary"):
-        value = mapping(sample.get(key))
-        minutes = value.get("window_minutes")
-        if type(minutes) is not int or minutes not in (300, 10080) or value.get("available") is False:
+        if key not in sample:
             continue
+        value = mapping(sample.get(key))
+        if value.get("available") is False:
+            continue
+        minutes = value.get("window_minutes")
+        if type(minutes) is not int or minutes not in (300, 10080):
+            return None
         used, remaining = percent(value.get("used_percent")), percent(value.get("remaining_percent"))
-        if used is not None and remaining is not None and abs(used + remaining - 100) > 0.01:
-            used = remaining = None
+        if ((value.get("used_percent") is not None and used is None)
+                or (value.get("remaining_percent") is not None and remaining is None)
+                or (used is not None and remaining is not None and abs(used + remaining - 100) > 0.01)):
+            return None
         reset = value.get("resets_at")
+        if reset is not None and type(reset) not in (int, float):
+            return None
         try:
-            reset = datetime.fromtimestamp(reset, timezone.utc) if type(reset) in (int, float) else None
+            reset = datetime.fromtimestamp(reset, timezone.utc) if reset is not None else None
         except (ValueError, OSError, OverflowError):
-            reset = None
+            return None
         window = {"used_percent": used, "remaining_percent": remaining, "resets_at": iso(reset)}
         if minutes in windows and windows[minutes] != window:
-            window = {"used_percent": None, "remaining_percent": None, "resets_at": None}
+            return None
         windows[minutes] = window
     return windows
 
 
-def usage_samples(value):
-    if isinstance(value, dict):
-        if value.get("source") == USAGE_SOURCE:
-            yield value
-        for child in value.values():
-            yield from usage_samples(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from usage_samples(child)
+def usage_samples(coordinator, claims, historical):
+    """Use only the native account receipt and bound coordinator history slots.
+
+    Worker candidate/checkpoint payloads may echo native observations and must
+    never become a new observation merely because they carry a source label.
+    """
+    yield mapping(coordinator.get("usage"))
+    issue_records = mapping(coordinator.get("issue_records"))
+    allowed = HISTORICAL_ISSUES if historical else set(ROADMAP) | {5, 6}
+    for issue in sorted(allowed):
+        claim = mapping(claims.get(issue))
+        record = mapping(issue_records.get(f"{REPO}#{issue}"))
+        revision = claim.get("revision") if claim else record.get("revision")
+        if issue in ROADMAP and revision != ROADMAP[issue][0]:
+            continue
+        sources = [record] if record.get("revision") == revision else []
+        if record_identity(claim, issue, revision):
+            sources.append(claim)
+        for source in sources:
+            for assignment in assignment_records(source, issue, revision):
+                started = timestamp(assignment.get("started_at"))
+                if started is None:
+                    continue
+                for field in ("usage_before", "usage_after"):
+                    sample = mapping(assignment.get(field))
+                    checked = timestamp(sample.get("checked_at"))
+                    if checked and ((field == "usage_before" and checked <= started)
+                                    or (field == "usage_after" and checked >= started)):
+                        yield sample
+
+
+def dispatch_policy(registry):
+    release = mapping(registry.get("dashboard_release"))
+    if release.get("repository") != REPO or release.get("revision") != 1:
+        return {"source": None, "reserve_percent": None, "paid_fallback": None}
+    defaults = mapping(registry.get("defaults"))
+    reserve = percent(defaults.get("reserve_percent"))
+    fallback = defaults.get("paid_fallback")
+    return {"source": "Approved project registry" if reserve is not None or type(fallback) is bool else None,
+            "reserve_percent": reserve, "paid_fallback": fallback if type(fallback) is bool else None}
 
 
 def ledger_samples(paths):
@@ -199,21 +315,19 @@ def ledger_samples(paths):
                         item = json.loads(line)
                     except ValueError:
                         continue
-                    yield mapping(mapping(item).get("capacity"))
+                    item = mapping(item)
+                    sample = mapping(item.get("capacity"))
+                    checked = timestamp(sample.get("checked_at"))
+                    observed = timestamp(item.get("time"))
+                    if (item.get("repository") == REPO and (item.get("issue") is None or (type(item.get("issue")) is int and item["issue"] in HISTORICAL_ISSUES))
+                            and checked and observed and checked <= observed):
+                        yield sample
         except OSError:
             continue
 
 
-def capacity_snapshot(coordinator, claims, cutoff, historical, ledger_paths=()):
-    # Restrict historical traversal to the old project records and account
-    # observation itself, even if a live coordinator is mounted.
-    issue_records = mapping(coordinator.get("issue_records"))
-    allowed = HISTORICAL_ISSUES if historical else set(ROADMAP) | {5, 6}
-    sources = [coordinator.get("usage")] + list(claims.values())
-    sources += [issue_records.get(f"{REPO}#{i}") for i in allowed]
-    if not historical:
-        sources.append(coordinator.get("dashboard_release"))
-    samples = (sample for source in sources for sample in usage_samples(source))
+def capacity_snapshot(coordinator, claims, cutoff, historical, ledger_paths=(), registry=None):
+    samples = usage_samples(coordinator, claims, historical)
     latest_at, latest = None, None
 
     def consider(sample):
@@ -223,7 +337,13 @@ def capacity_snapshot(coordinator, claims, cutoff, historical, ledger_paths=()):
         observed = at(sample.get("checked_at"), cutoff)
         if observed is None or (latest_at and observed < latest_at):
             return
-        payload = {"windows": sample_windows(sample), "reserve_percent": percent(sample.get("reserve_percent")),
+        windows = sample_windows(sample)
+        # A source label and timestamp alone do not establish a native observation.
+        # Accept explicitly unavailable windows, or a recognized window with a usable field.
+        unavailable = any(mapping(sample.get(key)).get("available") is False for key in ("primary", "secondary"))
+        if windows is None or (not windows and not unavailable):
+            return
+        payload = {"windows": windows, "reserve_percent": percent(sample.get("reserve_percent")),
                    "paid_fallback": sample.get("paid_fallback") if type(sample.get("paid_fallback")) is bool else None}
         if observed == latest_at and latest != payload:
             # Conflicting same-time observations cannot establish capacity.
@@ -251,6 +371,10 @@ def capacity_snapshot(coordinator, claims, cutoff, historical, ledger_paths=()):
                         "headroom_percent": max(0, remaining - reserve) if remaining is not None and reserve is not None else None,
                         "reserve_met": remaining >= reserve if remaining is not None and reserve is not None else None,
                         "freshness": state})
+    policy = ({"source": "Recorded account observation" if latest_at else None,
+               "reserve_percent": latest["reserve_percent"], "paid_fallback": latest["paid_fallback"]}
+              if historical else dispatch_policy(registry or {}))
     return {"cutoff_utc": iso(cutoff), "observed_at": iso(latest_at), "age_seconds": age,
             "source": USAGE_SOURCE if latest_at else None, "windows": windows, "reserve_percent": latest["reserve_percent"],
-            "paid_fallback": latest["paid_fallback"], "freshness_seconds": FRESH_SECONDS}
+            "paid_fallback": latest["paid_fallback"], "freshness_seconds": FRESH_SECONDS,
+            "dispatch_policy": policy}
