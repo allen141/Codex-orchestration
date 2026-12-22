@@ -323,6 +323,52 @@ class DirectHistoryTests(unittest.TestCase):
         self.assertEqual(rows[RESTORED]["stages"]["Review"], "Changes requested")
         self.assertEqual(rows[HEAD]["stages"]["Review"], "Approved")
 
+    def test_review_bound_ci_retains_earliest_processed_observation(self):
+        check = self.claim.pop("ci")
+        check.pop("verified_at")
+        review = {**self.claim["review_history"][0], "repository": REPO, "issue": 5,
+                  "sha": HEAD, "status": "reviewed", "verdict": "changes_requested",
+                  "completed_at": STAMP, "processed_at": LATER, "ci": check}
+        self.claim["review_history"] = []
+        self.claim["prior_review_assignments"] = [review]
+        self.claim["repair_history"] = [{"role": "implementation", "thread_id": "private-worker",
+                                         "turn_id": "repair", "sha": HEAD, "pr": 8,
+                                         "confirmed_at": CUTOFF, "ci": check}]
+        self.assertNotIn("CI", self.snapshot("2026-12-20T21:00:00Z")["rows"][0]["stages"])
+        for cutoff in (LATER, CUTOFF):
+            row = self.snapshot(cutoff)["rows"][0]
+            self.assertEqual(row["stages"]["Review"], "Changes requested")
+            events = [e for e in row["events"] if e["stage"] == "CI"]
+            self.assertEqual(len(events), 1)
+            self.assertEqual((events[0]["outcome"], events[0]["run"], events[0]["attempt"]), ("Passed", 101, 1))
+            self.assertEqual(events[0]["effective_at"], history.timestamp(STAMP).isoformat())
+            self.assertEqual(events[0]["observed_at"], history.timestamp(LATER).isoformat())
+
+    def test_review_bound_ci_requires_exact_dated_receipt(self):
+        check = self.claim.pop("ci")
+        check.pop("verified_at")
+        review = {**self.claim["review_history"][0], "repository": REPO, "issue": 5,
+                  "sha": HEAD, "status": "reviewed", "processed_at": LATER, "ci": check}
+        self.claim["review_history"] = []
+        for field, value in (("processed_at", None), ("processed_at", "bad timestamp"),
+                             ("processed_at", "2026-12-20T19:00:00Z"), ("issue", 6),
+                             ("revision", 3), ("repository", "other/repo"), ("sha", RESTORED),
+                             ("pr", 9), ("pr_number", 9), ("turn_id", None),
+                             ("role", "implementation"), ("thread_id", "private-worker"),
+                             ("status", "assigned"), ("completed_at", CUTOFF)):
+            with self.subTest(field=field, value=value):
+                self.claim["prior_review_assignments"] = [{**review, field: value}]
+                self.assertFalse(any(e["stage"] == "CI" for r in self.snapshot()["rows"] for e in r["events"]))
+        for field, value in (("head_sha", RESTORED), ("linked", [9]), ("pr", 9), ("updated_at", None),
+                             ("run_attempt", 2), ("jobs", []), ("head_branch", "other")):
+            with self.subTest(ci_field=field):
+                self.claim["prior_review_assignments"] = [{**review, "ci": {**check, field: value}}]
+                self.assertFalse(any(e["stage"] == "CI" for r in self.snapshot()["rows"] for e in r["events"]))
+        # A completed same-schema review can contain ci_after rather than ci.
+        self.claim.pop("prior_review_assignments")
+        self.claim["review_history"] = [{**review, "ci": None, "ci_after": check}]
+        self.assertEqual(self.snapshot(LATER)["rows"][0]["stages"]["CI"], "Passed")
+
     def test_verification_and_publication_wait_for_receipt_observations(self):
         self.merge()
         checkpoint = self.claim["last_checkpoint"]

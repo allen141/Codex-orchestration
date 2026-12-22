@@ -355,6 +355,33 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
     review = object_at(claim, "review")
     assignments = records_at(claim, "prior_review_assignments") + [object_at(claim, "reviewer")]
     summaries = records_at(claim, "review_history") + [review]
+    # An archived review can contain a complete check receipt for its exact
+    # target. The processed review bounds when that check was known, even if
+    # a subsequent repair later records the same run. Keep CI and verdict
+    # independent and use original records before merging review summaries.
+    for record in assignments + summaries:
+        reviewer, turn = turn_identity(record)
+        heads = review_heads(record)
+        pr = record_pr(record)
+        observed = observed_time(record)
+        if (record.get("role") != "independent_review" or not identity(record, issue, revision)
+                or not reviewer or not turn or reviewer in worker_ids or len(heads) != 1 or None in heads
+                or not pr or not observed or record.get("status") not in ("reviewed", "review_result")):
+            continue
+        head = next(iter(heads))
+        if not all(timestamp(record[field]) and timestamp(record[field]) <= observed
+                   for field in ("reviewed_at", "at", "ended_at", "completed_at") if record.get(field) is not None):
+            continue
+        for field in ("ci", "ci_after"):
+            check = object_at(record, field)
+            effective = timestamp(check.get("updated_at"))
+            if (not identity(check, issue, revision) or not effective or effective > observed
+                    or not valid_observations(record, effective, ("recorded_at", "processed_at", "observed_at"))
+                    or not number(check.get("run_attempt"))
+                    or (any(check.get(key) is not None for key in ("pr", "pr_number")) and record_pr(check) != pr)
+                    or ci_result(check, head, claim.get("branch"), pr, "pull_request") is None):
+                continue
+            archived_ci.append((check, observed, pr))
     # A notification binding establishes the independent role and exact turn,
     # while the archived review summary establishes the target and verdict.
     assigned_turns = {turn_identity(record) for record in assignments if all(turn_identity(record))}
