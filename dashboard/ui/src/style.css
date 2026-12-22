@@ -163,3 +163,4 @@ body:has(.historical-view){min-height:100vh}
 .project-filters select:focus-visible{outline:3px solid #75b7ff;outline-offset:2px}
 @media(max-width:650px){.project-column{display:contents}.project-attention{order:1}.project-queue{order:2}.project-delivery{order:3}}
 .project-issue .pill[data-state=unknown]{background:#eef0f4;color:#59637b}
+.project-capacity .pill[data-state=stale]{background:#fff0d5;color:#804500}
