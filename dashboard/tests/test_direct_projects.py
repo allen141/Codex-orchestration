@@ -101,6 +101,12 @@ class ProjectViewsTest(unittest.TestCase):
         # A before sample dated after its bound start is not eligible.
         coordinator["issue_records"][f"{REPO}#5"]["worker"]["started_at"] = past.isoformat()
         self.assertEqual(capacity_snapshot(coordinator, {}, NOW, False)["observed_at"], past.isoformat())
+        worker = coordinator["issue_records"][f"{REPO}#5"]["worker"]
+        worker["usage_after"] = worker.pop("usage_before")
+        worker["ended_at"] = (NOW + timedelta(seconds=1)).isoformat()
+        self.assertEqual(capacity_snapshot(coordinator, {}, NOW, False)["observed_at"], past.isoformat())
+        worker["ended_at"] = NOW.isoformat()
+        self.assertEqual(capacity_snapshot(coordinator, {}, NOW, False)["observed_at"], NOW.isoformat())
 
     def test_ledger_requires_bounded_project_event_and_native_observation_time(self):
         previous = NOW - timedelta(minutes=1)
@@ -152,6 +158,11 @@ class ProjectViewsTest(unittest.TestCase):
         self.assertEqual(row(end)["active_assignments"], [])
         self.assertEqual(row(NOW, None)["assignment_coverage"], "Unknown")
         self.assertEqual(row(NOW, scope=["a", "b", "c", "d"])["active_assignments"], [])
+        # A duplicated record that does not yet contain a future end is
+        # equivalent at this cutoff; do not leak or conflict on future evidence.
+        claim["worker_history"] = [worker, dict(worker, ended_at=None)]
+        self.assertEqual(row(NOW)["active_assignments"], [{"role": "implementation", "started_at": start.isoformat()}])
+        claim["worker_history"] = [worker]
         # An identity conflict on the identical native turn cannot attribute it.
         claim["review_history"] = [dict(worker, role="independent_review")]
         self.assertEqual(row(NOW)["active_assignments"], [])

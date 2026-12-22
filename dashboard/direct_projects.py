@@ -104,7 +104,7 @@ def historical_assignments(coordinator, claims, cutoff, thread_ids, native_looku
                     incomplete.add(issue)
                 continue
             known.add(issue)
-            ended = timestamp(record.get("ended_at"))
+            ended = at(record.get("ended_at"), cutoff)
             indexed.setdefault((thread, turn), set()).add((issue, record["role"], started, ended))
     active = {}
     for (thread, turn), bindings in indexed.items():
@@ -282,11 +282,12 @@ def usage_samples(coordinator, claims, historical):
                 started = timestamp(assignment.get("started_at"))
                 if started is None:
                     continue
+                ended = timestamp(assignment.get("ended_at"))
                 for field in ("usage_before", "usage_after"):
                     sample = mapping(assignment.get(field))
                     checked = timestamp(sample.get("checked_at"))
                     if checked and ((field == "usage_before" and checked <= started)
-                                    or (field == "usage_after" and checked >= started)):
+                                    or (field == "usage_after" and ended is not None and ended >= started and checked >= ended)):
                         yield sample
 
 
