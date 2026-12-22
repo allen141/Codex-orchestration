@@ -133,6 +133,50 @@ def historical_assignments(coordinator, claims, cutoff, thread_ids, native_looku
     return active, known - incomplete
 
 
+def release_boundary(roadmap, claims, verified, cutoff):
+    """Recognize the authorized #36 release-only scope and its separate delivery receipt."""
+    boundary = mapping(roadmap.get("release_boundary"))
+    authorized = at(boundary.get("authorized_at"), cutoff)
+    target = sha(boundary.get("target_sha"))
+    claim = mapping(claims.get(38))
+    # The approved exception is specific to the verified #36 baseline. Never
+    # interpret an arbitrary excluded dependency as authorization.
+    if (not authorized or not target or boundary.get("issue") != 38
+            or boundary.get("repository", REPO) != REPO
+            or boundary.get("scope") != "release_verified_36_baseline_without_37"
+            or boundary.get("excluded_issue") != 37 or boundary.get("dependency_37") is not False
+            or 36 not in verified or verified[36][0] > authorized
+            or claims[36].get("merge_commit") != target
+            or (claim and not record_identity(claim, 38, ROADMAP[38][0]))):
+        return None, None
+
+    # A bound claim may repeat the authorization. Conflicting copies cannot
+    # establish the exception, while a missing claim leaves delivery unknown.
+    if "release_authorization" in claim:
+        recorded = mapping(claim["release_authorization"])
+        if (any(recorded.get(key) != boundary[key] for key in
+                ("issue", "scope", "target_sha", "excluded_issue", "dependency_37"))
+                or recorded.get("dependency_37") is not False
+                or at(recorded.get("authorized_at"), cutoff) != authorized):
+            return None, None
+
+    receipt = mapping(mapping(roadmap.get("verified_increments")).get("38"))
+    completed = at(receipt.get("verified_at"), cutoff)
+    if (not completed or completed < authorized
+            or receipt.get("repository", REPO) != REPO
+            or receipt.get("issue") != 38 or type(receipt.get("revision")) is not int
+            or receipt["revision"] != ROADMAP[38][0]
+            or receipt.get("sha") != target or boundary.get("actual_deployed_sha") != target
+            or claim.get("merge_commit") != target or at(claim.get("verified_at"), cutoff) != completed
+            or receipt.get("pr") is not None or claim.get("pr") is not None
+            or claim.get("state") != "verified" or claim.get("delivery_verified") is not True
+            or claim.get("production_deployed") is not True
+            or any(record.get(flag) is not True for record in (boundary, receipt, claim)
+                   for flag in ("production_verified", "retirement_verified"))):
+        return authorized, None
+    return authorized, completed
+
+
 def project_snapshot(coordinator, claims, cutoff, historical, thread_ids=(), native_lookup=None):
     roadmap = mapping(coordinator.get("dashboard_release"))
     roadmap_at = at(roadmap.get("updated_at"), cutoff)
@@ -143,7 +187,7 @@ def project_snapshot(coordinator, claims, cutoff, historical, thread_ids=(), nat
     verified = {}
     if approved:
         for issue, claim in claims.items():
-            if issue not in ROADMAP:
+            if issue not in ROADMAP or issue == 38 or not record_identity(claim, issue, ROADMAP[issue][0]):
                 continue
             receipt = mapping(mapping(roadmap.get("verified_increments")).get(str(issue)))
             t = at(receipt.get("verified_at"), cutoff)
@@ -158,6 +202,7 @@ def project_snapshot(coordinator, claims, cutoff, historical, thread_ids=(), nat
             if key in {str(i) for i in ROADMAP}:
                 holds.append({"issue": int(key), "status": "Blocked", "kind": "Recorded blocker",
                               "observed_at": iso(roadmap_at)})
+    release_authorized, release_verified = release_boundary(roadmap, claims, verified, cutoff) if approved else (None, None)
     blocked = {hold["issue"]: hold for hold in holds}
     scope = sorted(HISTORICAL_ISSUES if historical else ROADMAP)
     active = mapping(roadmap.get("active_workers")) if approved else {}
@@ -167,7 +212,11 @@ def project_snapshot(coordinator, claims, cutoff, historical, thread_ids=(), nat
         revision = claim.get("revision") if historical else ROADMAP[issue][0]
         status, observed, pr = "Unknown", None, None
         waiting = [dep for dep in ROADMAP[issue][1] if dep not in verified] if approved and issue not in verified else []
-        if issue in verified:
+        if issue == 38 and release_authorized:
+            waiting = [dep for dep in waiting if dep != 37]
+        if issue == 38 and release_verified:
+            status, observed, waiting = "Verified release of #36", release_verified, []
+        elif issue in verified:
             observed, pr = verified[issue]
             status = "Verified increment"
         elif historical:
@@ -207,6 +256,7 @@ def project_snapshot(coordinator, claims, cutoff, historical, thread_ids=(), nat
             status, observed = blocked[issue]["status"], timestamp(blocked[issue]["observed_at"])
         rows.append({"issue": issue, "revision": revision if number(revision) and (not historical or observed) else None,
                      "status": status, "observed_at": iso(observed), "pr": pr, "dependencies_pending": waiting,
+                     **({"release_boundary": {"baseline_issue": 36, "authorized_at": iso(release_authorized)}} if issue == 38 and release_authorized else {}),
                      **({"active_assignments": historical_active.get(issue, []),
                          "assignment_coverage": "Observed" if issue in assignment_known else "Unknown"} if historical else {})})
     # Historical queue is an original dated snapshot. Never present the old

@@ -1,3 +1,4 @@
+import copy
 import json
 import tempfile
 import unittest
@@ -28,7 +29,104 @@ def coordinator_receipt(value, issue=5):
     return {"revision": 3, "worker": bound_sample(value, issue)}
 
 
+def release_fixture():
+    baseline_at = NOW - timedelta(hours=2)
+    authorized_at = NOW - timedelta(hours=1)
+    release_at = NOW
+    def claim(issue, revision, pr, head):
+        return {"repository": REPO, "issue": issue, "revision": revision, "pr": pr,
+                "merge_commit": head, "delivery_verified": True, "verified_at": baseline_at.isoformat()}
+    claims = {33: claim(33, 2, 43, "b" * 40), 36: claim(36, 1, 48, HEAD)}
+    receipts = {str(i): {"issue": i, "revision": c["revision"], "pr": c["pr"],
+                         "sha": c["merge_commit"], "verified_at": c["verified_at"]} for i, c in claims.items()}
+    authorization = {"issue": 38, "scope": "release_verified_36_baseline_without_37",
+                     "target_sha": HEAD, "excluded_issue": 37, "dependency_37": False,
+                     "authorized_at": authorized_at.isoformat()}
+    boundary = dict(authorization, actual_deployed_sha=HEAD, production_verified=True, retirement_verified=True)
+    claims[38] = dict(claim(38, 1, None, HEAD), state="verified", verified_at=release_at.isoformat(),
+                      production_deployed=True, production_verified=True, retirement_verified=True,
+                      release_authorization=authorization)
+    receipts["38"] = {"issue": 38, "revision": 1, "sha": HEAD, "verified_at": release_at.isoformat(),
+                      "production_verified": True, "retirement_verified": True}
+    roadmap = {"repository": REPO, "revision": 1, "updated_at": baseline_at.isoformat(),
+               "ready_verified": [33, 36, 37, 38], "verified_increments": receipts,
+               "release_boundary": boundary, "promotion_hold": "private"}
+    return {"dashboard_release": roadmap}, claims, authorized_at
+
+
 class ProjectViewsTest(unittest.TestCase):
+    def test_release_only_verified_at_cutoff_and_dependency_boundary(self):
+        coordinator, claims, authorized = release_fixture()
+        def row(cutoff):
+            snapshot = project_snapshot(coordinator, claims, cutoff, False)
+            self.assertTrue(snapshot["promotion_hold"])
+            self.assertNotEqual(next(r for r in snapshot["issues"] if r["issue"] == 37)["status"], "Verified increment")
+            return next(r for r in snapshot["issues"] if r["issue"] == 38)
+        before = row(authorized - timedelta(microseconds=1))
+        self.assertEqual(before["dependencies_pending"], [37])
+        self.assertNotIn("release_boundary", before)
+        for cutoff in (authorized, NOW - timedelta(microseconds=1)):
+            partial = row(cutoff)
+            self.assertNotEqual(partial["status"], "Verified release of #36")
+            self.assertEqual(partial["dependencies_pending"], [])
+            self.assertEqual(partial["release_boundary"]["authorized_at"], authorized.isoformat())
+        actual = row(NOW)
+        self.assertEqual(actual["status"], "Verified release of #36")
+        self.assertEqual(actual["observed_at"], NOW.isoformat())
+        self.assertEqual(actual["dependencies_pending"], [])
+        self.assertIsNone(actual["pr"])
+        self.assertEqual(actual["release_boundary"]["baseline_issue"], 36)
+        self.assertNotIn(HEAD, repr(actual))
+        historical = project_snapshot(coordinator, claims, NOW, True)
+        self.assertNotIn(38, {r["issue"] for r in historical["issues"]})
+
+    def test_release_authority_requires_verified_baseline_and_matching_scope(self):
+        coordinator, claims, _ = release_fixture()
+        for field, value in (("issue", 37), ("repository", "other/repository"), ("scope", "unapproved"), ("target_sha", "c" * 40),
+                             ("excluded_issue", 33), ("dependency_37", 0), ("authorized_at", None)):
+            with self.subTest(field=field):
+                changed = copy.deepcopy(coordinator)
+                changed["dashboard_release"]["release_boundary"][field] = value
+                row = next(r for r in project_snapshot(changed, claims, NOW, False)["issues"] if r["issue"] == 38)
+                self.assertEqual(row["dependencies_pending"], [37])
+                self.assertNotEqual(row["status"], "Verified release of #36")
+        reduced = {i: c for i, c in claims.items() if i != 36}
+        row = next(r for r in project_snapshot(coordinator, reduced, NOW, False)["issues"] if r["issue"] == 38)
+        self.assertEqual(row["dependencies_pending"], [37])
+        self.assertNotIn("release_boundary", row)
+        conflicting = copy.deepcopy(claims)
+        conflicting[38]["release_authorization"]["target_sha"] = "d" * 40
+        row = next(r for r in project_snapshot(coordinator, conflicting, NOW, False)["issues"] if r["issue"] == 38)
+        self.assertEqual(row["dependencies_pending"], [37])
+
+    def test_release_receipt_partial_conflicting_or_unverified_stays_unknown(self):
+        coordinator, claims, _ = release_fixture()
+        def row(c, a):
+            return next(r for r in project_snapshot(c, a, NOW, False)["issues"] if r["issue"] == 38)
+        for location, key, value in [
+            ("boundary", "actual_deployed_sha", "c" * 40), ("boundary", "retirement_verified", False),
+            ("receipt", "sha", "c" * 40), ("receipt", "repository", "other/repository"), ("receipt", "revision", True), ("receipt", "pr", 55),
+            ("receipt", "production_verified", False), ("receipt", "verified_at", (NOW + timedelta(seconds=1)).isoformat()),
+            ("receipt", "verified_at", (NOW - timedelta(hours=3)).isoformat()),
+            ("claim", "merge_commit", "c" * 40), ("claim", "verified_at", (NOW - timedelta(seconds=1)).isoformat()),
+            ("claim", "pr", 55), ("claim", "production_verified", False), ("claim", "retirement_verified", False),
+            ("claim", "production_deployed", False), ("claim", "delivery_verified", False),
+        ]:
+            with self.subTest(location=location, key=key):
+                c, a = copy.deepcopy(coordinator), copy.deepcopy(claims)
+                record = {"boundary": c["dashboard_release"]["release_boundary"],
+                          "receipt": c["dashboard_release"]["verified_increments"]["38"], "claim": a[38]}[location]
+                record[key] = value
+                self.assertNotEqual(row(c, a)["status"], "Verified release of #36")
+                self.assertEqual(row(c, a)["dependencies_pending"], [])
+        c = copy.deepcopy(coordinator)
+        del c["dashboard_release"]["verified_increments"]["38"]
+        self.assertNotEqual(row(c, claims)["status"], "Verified release of #36")
+        self.assertNotEqual(row(coordinator, {i: a for i, a in claims.items() if i != 38})["status"], "Verified release of #36")
+        wrong = copy.deepcopy(claims)
+        wrong[38]["repository"] = "other/repository"
+        self.assertEqual(row(coordinator, wrong)["dependencies_pending"], [37])
+
     def test_verified_dependency_assignment_and_hold(self):
         claim = {"issue": 36, "repository": REPO, "revision": 1, "delivery_verified": True,
                  "verification_at": NOW.isoformat(), "merge_commit": HEAD, "pr": 48}

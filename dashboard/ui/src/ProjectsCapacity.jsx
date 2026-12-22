@@ -5,7 +5,7 @@ const stamp = value => value ? new Date(value).toLocaleString('en-GB', {timeZone
 const pct = value => value == null ? 'Unknown' : `${value}%`;
 const age = seconds => seconds == null ? 'Unknown' : seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
 const held = row => ['Held', 'Blocked', 'Waiting for dependencies'].includes(row.status) || row.dependencies_pending?.length > 0;
-const completed = row => ['Verified increment', 'Verification recorded'].includes(row.status);
+const completed = row => ['Verified increment', 'Verification recorded', 'Verified release of #36'].includes(row.status);
 const assigned = row => ['Assigned', 'Candidate recorded'].includes(row.status) || row.active_assignments?.length > 0;
 const issueNames = {
   4: 'Agent overview', 5: 'History and capacity', 6: 'Project drill-downs', 20: 'Dashboard data repair',
@@ -19,6 +19,7 @@ function IssueRow({row}) {
     <div><strong>Issue #{row.issue}</strong><small>{issueNames[row.issue]}</small>{row.revision != null && <small>Revision {row.revision}{row.pr ? ` · PR #${row.pr}` : ''}</small>}
       {row.dependencies_pending?.length > 0 && <small>Pending {row.dependencies_pending.map(i => `#${i}`).join(', ')}</small>}
       <small>Observed {stamp(row.observed_at)}</small>
+      {row.release_boundary && <small>Authorized baseline #{row.release_boundary.baseline_issue} · {stamp(row.release_boundary.authorized_at)}</small>}
       {row.active_assignments?.map((assignment, i) => <small key={i}>Active {assignment.role === 'implementation' ? 'implementation' : 'independent review'} · started {stamp(assignment.started_at)}</small>)}
       {row.assignment_coverage === 'Unknown' && <small>Historical assignment coverage unknown</small>}
       {row.assignment_coverage === 'Observed' && !row.active_assignments?.length && <small>No active assignment recorded</small>}</div>
@@ -52,7 +53,7 @@ function ProjectPanel({data, live}) {
         {filter === 'all' && <section className="agents-panel project-delivery"><h2>Current delivery</h2>
           {delivery.length ? <ul className="project-list">{delivery.map(row => <IssueRow key={row.issue} row={row}/>)}</ul>
             : <p className="empty">No dated verification record available.</p>}
-          <p className="project-caption">Delivery records concern engineering verification. Production status requires separate evidence.</p>
+          <p className="project-caption">Engineering verification and verified release deliveries apply to their recorded scope.</p>
         </section>}
       </div>}
       <div className="project-column">
