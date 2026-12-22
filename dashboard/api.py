@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 import agent_details
 import direct_history
+import direct_projects
 from history.attribution import ATTRIBUTION_CONFLICT, reconcile_run_sessions
 
 DB = os.getenv("DASHBOARD_DB", "/data/history.sqlite")
@@ -242,7 +243,7 @@ app = FastAPI(title="Codex read-only dashboard", lifespan=lifespan)
 async def direct_routes(request: Request, call_next):
     path = request.url.path
     if os.getenv("HISTORICAL_PREVIEW") == "1":
-        allowed = path in ("/", "/health", "/api/historical/overview", "/api/direct/agents", "/api/direct/history", "/api/view-mode") or path.startswith("/assets/")
+        allowed = path in ("/", "/health", "/api/historical/overview", "/api/direct/agents", "/api/direct/history", "/api/direct/projects", "/api/direct/capacity", "/api/view-mode") or path.startswith("/assets/")
         if request.method not in ("GET", "HEAD") or not allowed:
             response = JSONResponse({"detail": "Not available in historical preview"}, status_code=404)
         elif path == "/" and "historical" not in request.query_params:
@@ -254,7 +255,7 @@ async def direct_routes(request: Request, call_next):
 
     # The live direct mode must not reach the legacy stores or collector routes.
     if _direct_mode() and path.startswith("/api/"):
-        allowed = {"/api/historical/overview", "/api/live/overview", "/api/direct/agents", "/api/direct/history", "/api/view-mode"}
+        allowed = {"/api/historical/overview", "/api/live/overview", "/api/direct/agents", "/api/direct/history", "/api/direct/projects", "/api/direct/capacity", "/api/view-mode"}
         if request.method != "GET" or path not in allowed:
             return JSONResponse({"detail": "Route unavailable in direct Overview mode"}, status_code=404)
     return await call_next(request)
@@ -1007,6 +1008,25 @@ def direct_delivery_history(historical: bool = False, step: int = 0, at: Optiona
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
     except (OSError, ValueError, OverflowError):
         raise HTTPException(status_code=503, detail="Delivery history unavailable") from None
+
+
+@app.get("/api/direct/projects")
+@app.get("/api/direct/capacity")
+def direct_project_views(request: Request, historical: bool = False, step: int = 0, at: Optional[str] = None):
+    if not _direct_mode():
+        raise HTTPException(status_code=404, detail="Direct project views are disabled")
+    historical = historical or os.getenv("HISTORICAL_PREVIEW") == "1"
+    cutoff = _timestamp(_historical_cutoff(step, at)) if historical else datetime.now(timezone.utc)
+    try:
+        coordinator, claims = direct_projects.inputs(STATE, historical)
+        if request.url.path.endswith("/capacity"):
+            paths = filter(None, os.getenv("HISTORICAL_ORCHESTRATION_RECORDS", "").split(os.pathsep))
+            payload = direct_projects.capacity_snapshot(coordinator, claims, cutoff, historical, paths)
+        else:
+            payload = direct_projects.project_snapshot(coordinator, claims, cutoff, historical)
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError):
+        raise HTTPException(status_code=503, detail="Project observation unavailable") from None
 
 
 @app.get("/api/refresh")

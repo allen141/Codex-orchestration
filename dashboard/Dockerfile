@@ -11,7 +11,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY history ./history
 COPY project_sources.py .
-COPY api.py agent_details.py direct_history.py .
+COPY api.py agent_details.py direct_history.py direct_projects.py .
 COPY --from=ui /ui/dist ./ui
 RUN useradd --system --uid 10001 dashboard
 USER 10001
