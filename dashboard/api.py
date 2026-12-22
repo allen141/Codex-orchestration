@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 import agent_details
+import direct_history
 from history.attribution import ATTRIBUTION_CONFLICT, reconcile_run_sessions
 
 DB = os.getenv("DASHBOARD_DB", "/data/history.sqlite")
@@ -241,7 +242,7 @@ app = FastAPI(title="Codex read-only dashboard", lifespan=lifespan)
 async def direct_routes(request: Request, call_next):
     path = request.url.path
     if os.getenv("HISTORICAL_PREVIEW") == "1":
-        allowed = path in ("/", "/health", "/api/historical/overview", "/api/direct/agents", "/api/view-mode") or path.startswith("/assets/")
+        allowed = path in ("/", "/health", "/api/historical/overview", "/api/direct/agents", "/api/direct/history", "/api/view-mode") or path.startswith("/assets/")
         if request.method not in ("GET", "HEAD") or not allowed:
             response = JSONResponse({"detail": "Not available in historical preview"}, status_code=404)
         elif path == "/" and "historical" not in request.query_params:
@@ -253,7 +254,7 @@ async def direct_routes(request: Request, call_next):
 
     # The live direct mode must not reach the legacy stores or collector routes.
     if _direct_mode() and path.startswith("/api/"):
-        allowed = {"/api/historical/overview", "/api/live/overview", "/api/direct/agents", "/api/view-mode"}
+        allowed = {"/api/historical/overview", "/api/live/overview", "/api/direct/agents", "/api/direct/history", "/api/view-mode"}
         if request.method != "GET" or path not in allowed:
             return JSONResponse({"detail": "Route unavailable in direct Overview mode"}, status_code=404)
     return await call_next(request)
@@ -944,6 +945,68 @@ def direct_agents(historical: bool = False, step: int = 0, at: Optional[str] = N
         }, headers={"Cache-Control": "no-store"})
     except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError, OverflowError):
         raise HTTPException(status_code=503, detail="Agent metadata unavailable") from None
+
+
+@app.get("/api/direct/history")
+def direct_delivery_history(historical: bool = False, step: int = 0, at: Optional[str] = None,
+                            start: Optional[str] = None, end: Optional[str] = None, days: int = 7):
+    """History is limited to the selected observation range and mode."""
+    if not _direct_mode():
+        raise HTTPException(status_code=404, detail="Direct History is disabled")
+    historical = historical or os.getenv("HISTORICAL_PREVIEW") == "1"
+    now_utc = datetime.now(timezone.utc)
+    if historical:
+        cutoff = _timestamp(_historical_cutoff(step, at))
+        if end is not None:
+            raise HTTPException(status_code=400, detail="Use the historical checkpoint as the end time")
+    else:
+        cutoff = direct_history.timestamp(end) if end is not None else now_utc
+    if days not in (1, 7, 30, 90) or not cutoff or cutoff > now_utc:
+        raise HTTPException(status_code=400, detail="Invalid history range")
+    try:
+        lower = direct_history.timestamp(start) if start is not None else cutoff - timedelta(days=days)
+        if not lower or not cutoff - timedelta(days=90) <= lower <= cutoff:
+            raise HTTPException(status_code=400, detail="Invalid history range")
+        ids = [v.strip() for v in os.getenv("HISTORICAL_THREAD_IDS", "").split(",") if v.strip()] if historical else []
+        if historical and (len(ids) != 4 or len(set(ids)) != 4):
+            raise HTTPException(status_code=503, detail="Historical source scope unavailable")
+        def load(native_lookup=None):
+            return direct_history.history(STATE, ARTIFACTS, lower, cutoff, historical, ids, native_lookup)
+
+        # Only explicit claim-linked turns are queried. No text, full item JSON
+        # or latest mutable thread settings enter a delivery response.
+        try:
+            with closing(_source_connection(_codex_paths()[1])) as native:
+                native.execute("BEGIN")
+                cache = {}
+
+                def lookup(thread, turn):
+                    key = (thread, turn)
+                    if key not in cache and len(cache) < 512:
+                        rows = native.execute(
+                            "SELECT started_at,completed_at,status FROM thread_turns "
+                            "WHERE thread_id=? AND turn_id=? LIMIT 2", key
+                        ).fetchall()
+                        evidence = None
+                        if len(rows) == 1:
+                            started, completed, status = rows[0]
+                            if isinstance(started, (int, float)) and started <= cutoff.timestamp():
+                                closed = (isinstance(completed, (int, float)) and
+                                          started <= completed <= cutoff.timestamp())
+                                evidence = {
+                                    "at": datetime.fromtimestamp(completed if closed else started, timezone.utc).isoformat(),
+                                    "status": status if closed and status in ("completed", "failed", "interrupted")
+                                    else "Start recorded",
+                                }
+                        cache[key] = evidence
+                    return cache.get(key)
+
+                payload = load(lookup)
+        except (sqlite3.Error, OSError, OverflowError, ValueError):
+            payload = load()
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+    except (OSError, ValueError, OverflowError):
+        raise HTTPException(status_code=503, detail="Delivery history unavailable") from None
 
 
 @app.get("/api/refresh")
