@@ -124,6 +124,91 @@ class ProjectViewsTest(unittest.TestCase):
             self.assertEqual(data["windows"][0]["used_percent"], 40)
             self.assertIsNone(capacity_snapshot({}, {}, NOW, False, [ledger])["observed_at"])
 
+    def test_duration_only_receipt_does_not_replace_usable_observation(self):
+        past = NOW - timedelta(minutes=15)
+        old = sample(past, 70, 30)
+        invalid = [
+            {"primary": {"window_minutes": 10080}},
+            {"primary": {"window_minutes": 10080, "used_percent": None,
+                         "remaining_percent": None, "resets_at": None}, "secondary": {"available": False}},
+            {"primary": {"window_minutes": 10080, "available": True}, "secondary": {"available": False}},
+            {"primary": {"window_minutes": 10080, "used_percent": 0}, "secondary": {"window_minutes": 300}},
+        ]
+        for fields in invalid:
+            with self.subTest(fields=fields):
+                receipt = {key: value for key, value in sample(NOW).items() if key not in ("primary", "secondary")}
+                receipt.update(fields)
+                coordinator = {"usage": old, "issue_records": {f"{REPO}#5": coordinator_receipt(receipt)}}
+                for historical in (False, True):
+                    result = capacity_snapshot(coordinator, {}, NOW, historical)
+                    self.assertEqual(result["observed_at"], past.isoformat())
+                    self.assertEqual(result["age_seconds"], 900)
+                    self.assertEqual(result["windows"][0]["used_percent"], 70)
+                    self.assertEqual(result["windows"][0]["headroom_percent"], 0)
+                    self.assertEqual(result["windows"][0]["freshness"], "Stale")
+                # Invalid at the same timestamp must not poison a valid receipt.
+                receipt["checked_at"] = past.isoformat()
+                self.assertEqual(capacity_snapshot(coordinator, {}, NOW, False)["windows"][0]["used_percent"], 70)
+                missing = capacity_snapshot({"usage": receipt}, {}, NOW, False)
+                self.assertIsNone(missing["observed_at"])
+                self.assertIsNone(missing["age_seconds"])
+                self.assertIsNone(missing["source"])
+                self.assertTrue(all(window["freshness"] == "Unavailable" for window in missing["windows"]))
+
+    def test_valid_partial_and_explicitly_unavailable_receipts_remain_observations(self):
+        past = NOW - timedelta(minutes=1)
+        old = sample(past)
+        registry = {"dashboard_release": {"repository": REPO, "revision": 1},
+                    "defaults": {"reserve_percent": 10, "paid_fallback": False}}
+        partials = [
+            ({"window_minutes": 10080, "used_percent": 0}, (0, None, None, "Observed")),
+            ({"window_minutes": 10080, "remaining_percent": 0}, (None, 0, 0, "Observed")),
+            ({"window_minutes": 10080, "resets_at": (NOW + timedelta(hours=1)).timestamp()},
+             (None, None, None, "Observed")),
+            ({"window_minutes": 10080, "resets_at": past.timestamp()},
+             (None, None, None, "Reset elapsed")),
+            ({"window_minutes": 10080, "available": False}, (None, None, None, "Unavailable")),
+        ]
+        for primary, expected in partials:
+            with self.subTest(primary=primary):
+                receipt = dict(sample(NOW), primary=primary)
+                coordinator = {"usage": old, "issue_records": {f"{REPO}#5": coordinator_receipt(receipt)}}
+                before = capacity_snapshot(coordinator, {}, NOW - timedelta(microseconds=1), True, registry=registry)
+                self.assertEqual(before["observed_at"], past.isoformat())
+                actual = capacity_snapshot(coordinator, {}, NOW, True, registry=registry)
+                window = actual["windows"][0]
+                self.assertEqual(actual["observed_at"], NOW.isoformat())
+                self.assertEqual(actual["age_seconds"], 0)
+                self.assertEqual((window["used_percent"], window["remaining_percent"],
+                                  window["headroom_percent"], window["freshness"]), expected)
+                self.assertEqual(actual["windows"][1]["freshness"], "Unavailable")
+                self.assertEqual(actual["dispatch_policy"]["reserve_percent"], 30)
+                live = capacity_snapshot(coordinator, {}, NOW, False, registry=registry)
+                self.assertEqual(live["dispatch_policy"]["reserve_percent"], 10)
+                self.assertEqual(live["windows"], actual["windows"])
+
+    def test_incomplete_replay_ledger_entry_does_not_advance_observation_cutoff(self):
+        past = NOW - timedelta(minutes=15)
+        incomplete = dict(sample(NOW), primary={"window_minutes": 10080})
+        entries = [
+            {"repository": REPO, "issue": 5, "time": past.isoformat(), "capacity": sample(past)},
+            {"repository": REPO, "issue": 5, "time": NOW.isoformat(), "capacity": incomplete},
+            {"repository": REPO, "issue": 5, "time": (NOW + timedelta(seconds=1)).isoformat(),
+             "capacity": sample(NOW + timedelta(seconds=1), 0, 100)},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / "ledger.jsonl"
+            ledger.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+            for cutoff in (NOW - timedelta(microseconds=1), NOW):
+                actual = capacity_snapshot({}, {}, cutoff, True, [ledger])
+                self.assertEqual(actual["observed_at"], past.isoformat())
+                self.assertEqual(actual["windows"][0]["freshness"], "Stale")
+                self.assertEqual(actual["windows"][0]["headroom_percent"], 30)
+            actual = capacity_snapshot({}, {}, NOW + timedelta(seconds=1), True, [ledger])
+            self.assertEqual(actual["observed_at"], entries[2]["capacity"]["checked_at"])
+            self.assertEqual(actual["windows"][0]["used_percent"], 0)
+            self.assertEqual(actual["windows"][0]["headroom_percent"], 70)
+
     def test_current_policy_distinct_from_replay_and_stale_headroom(self):
         past = NOW - timedelta(hours=2)
         coordinator = {"usage": sample(past, 16, 84)}

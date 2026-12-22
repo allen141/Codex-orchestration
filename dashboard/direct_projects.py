@@ -252,6 +252,10 @@ def sample_windows(sample):
             reset = datetime.fromtimestamp(reset, timezone.utc) if reset is not None else None
         except (ValueError, OSError, OverflowError):
             return None
+        # Window duration identifies a window, but does not measure it.
+        # Reject an incomplete receipt rather than replacing dated evidence.
+        if used is None and remaining is None and reset is None:
+            return None
         window = {"used_percent": used, "remaining_percent": remaining, "resets_at": iso(reset)}
         if minutes in windows and windows[minutes] != window:
             return None
