@@ -267,6 +267,87 @@ class DirectHistoryTests(unittest.TestCase):
         self.claim["reviewer"]["approved"] = False
         self.assertEqual(self.snapshot()["rows"][0]["stages"]["Review"], "Unknown")
 
+    def test_review_assignment_must_target_exact_head(self):
+        review = self.claim["review_history"][0]
+        review.pop("role")
+        assignment = {"role": "independent_review", "thread_id": review["thread_id"],
+                      "turn_id": review["turn_id"], "pr": 8, "sha": RESTORED}
+        self.claim["reviewer"] = assignment
+        self.assertEqual(self.snapshot()["rows"][0]["stages"]["Review"], "Unknown")
+        assignment.update(sha=HEAD, processed_at=LATER)
+        self.assertNotIn("Review", self.snapshot("2026-12-20T21:00:00Z")["rows"][0]["stages"])
+        self.assertEqual(self.snapshot()["rows"][0]["stages"]["Review"], "Approved")
+        assignment["candidate_sha"] = RESTORED
+        self.assertEqual(self.snapshot()["rows"][0]["stages"]["Review"], "Unknown")
+
+    def test_archived_handoff_and_repair_receipts_keep_original_cutoffs(self):
+        old_candidate = self.claim["candidate"]
+        original_ci = self.claim.pop("ci")
+        original_ci.pop("verified_at")
+        old_candidate["observed_at"] = LATER
+        self.claim["implementation_history"] = [{"role": "implementation", "candidate": old_candidate,
+                                                  "completed_at": STAMP, "processed_at": LATER}]
+        self.claim["github_at_handoff"] = {"pr": {"head": HEAD, "number": 8}, "prci": original_ci}
+        self.claim["ci_history"] = [original_ci]
+        old_review = self.claim["review_history"][0]
+        old_review.pop("role")
+        old_review["at"] = "2026-12-20T23:00:00Z"
+        self.claim["notification_binding_history"] = [{"role": "independent_review", "thread_id": old_review["thread_id"],
+                                                       "turn_id": old_review["turn_id"]}]
+        repaired = {**old_candidate, "sha": RESTORED, "turn_id": "repair", "pass_number": 1, "observed_at": CUTOFF}
+        self.claim.update(candidate=repaired, completed_at=CUTOFF, updated_at=CUTOFF, turn_id="repair")
+        repair_ci = ci(RESTORED, 103)
+        repair_ci.pop("verified_at")
+        repair_ci["updated_at"] = LATER
+        repair = {"role": "implementation", "thread_id": repaired["thread_id"], "turn_id": "repair", "sha": HEAD,
+                  "head_sha": RESTORED, "result": repaired, "completed_at": CUTOFF, "processed_at": CUTOFF,
+                  "ci_after": repair_ci, "pr": 8}
+        self.claim["repair_history"] = [repair]
+        self.claim["implementation_history"].append(repair)
+        self.claim["ci"] = {"head_sha": RESTORED, "id": 104, "event": "pull_request", "conclusion": "success"}
+        before_review = self.snapshot(LATER)["rows"][0]
+        self.assertEqual(before_review["stages"]["CI"], "Passed")
+        self.assertNotIn("Review", before_review["stages"])
+        rows = {row["sha"]: row for row in self.snapshot()["rows"]}
+        old_ci = next(event for event in rows[HEAD]["events"] if event["stage"] == "CI")
+        self.assertEqual(old_ci["observed_at"], history.timestamp(LATER).isoformat())
+        self.assertEqual(rows[HEAD]["stages"]["Review"], "Approved")
+        self.assertEqual(rows[RESTORED]["stages"]["CI"], "Passed")
+        self.assertEqual([e["run"] for e in rows[RESTORED]["events"] if e["stage"] == "CI"], [103])
+        self.assertEqual(sum(e["stage"] == "Worker" for e in rows[RESTORED]["events"]), 1)
+        self.claim["review_history"].append({**old_review, "turn_id": "second-review", "reviewed_sha": RESTORED,
+                                             "at": CUTOFF, "verdict": "changes_requested"})
+        self.claim["notification_binding_history"].append({"role": "independent_review", "thread_id": old_review["thread_id"],
+                                                           "turn_id": "second-review"})
+        rows = {row["sha"]: row for row in self.snapshot()["rows"]}
+        self.assertEqual(rows[RESTORED]["stages"]["Review"], "Changes requested")
+        self.assertEqual(rows[HEAD]["stages"]["Review"], "Approved")
+
+    def test_verification_and_publication_wait_for_receipt_observations(self):
+        self.merge()
+        checkpoint = self.claim["last_checkpoint"]
+        checkpoint["recorded_at"] = CUTOFF
+        checkpoint["production_promotion_held"] = True
+        self.claim["deployment_status"] = None
+        before = self.snapshot(LATER)["rows"][0]
+        self.assertNotIn("Verification", before["stages"])
+        self.assertNotIn("Release", before["stages"])
+        after = self.snapshot()["rows"][0]
+        verification = next(e for e in after["events"] if e["stage"] == "Verification")
+        self.assertEqual(verification["observed_at"], history.timestamp(CUTOFF).isoformat())
+        for invalid in ("bad timestamp", STAMP):
+            checkpoint["processed_at"] = invalid
+            self.assertNotIn("Verification", self.snapshot()["rows"][0]["stages"])
+        checkpoint.pop("processed_at")
+        checkpoint.pop("recorded_at")
+        fields = {"image_sha": MERGE, "image_run_id": 102, "image_run_attempt": 1,
+                  "image_digest": "sha256:" + "f" * 64, "image_verified": True}
+        checkpoint.update(fields)
+        self.claim["published_image"] = {**fields, "observed_at": CUTOFF}
+        self.assertNotIn("Publication", self.snapshot(LATER)["rows"][0]["stages"])
+        publication = next(e for e in self.snapshot()["rows"][0]["events"] if e["stage"] == "Publication")
+        self.assertEqual(publication["observed_at"], history.timestamp(CUTOFF).isoformat())
+
     def test_invalid_verification_and_hold(self):
         self.merge()
         self.claim["deployment_status"] = None

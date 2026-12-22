@@ -117,6 +117,16 @@ def observed_time(record, fallback=None):
     return max([value for value in times + [fallback] if value], default=None)
 
 
+def review_heads(record):
+    return {sha(record[field]) for field in ("sha", "reviewed_sha", "candidate_sha", "commit")
+            if record.get(field) is not None}
+
+
+def valid_observations(record, effective, fields):
+    return bool(effective) and all(timestamp(record[field]) and timestamp(record[field]) >= effective
+                                   for field in fields if record.get(field) is not None)
+
+
 def record_pr(record):
     values = {pr_number(record.get(key)) for key in ("pr", "pr_number") if record.get(key) is not None}
     return next(iter(values)) if len(values) == 1 else None
@@ -195,6 +205,8 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
         return []
     seen = {}
     worker_ids = set()
+    handoff_times = defaultdict(set)
+    archived_ci = []
 
     def gap():
         if gaps is not None:
@@ -310,6 +322,24 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
                 "Candidate reported" if item.get("status") == "candidate" else "Worker result recorded",
                 head, None if incompatible_pr else pr, at, observed, "Worker handoff", worker=worker, turn=turn,
                 attempt=attempt, repair_pass=repair_pass)
+            if item.get("status") == "candidate" and not incompatible_pr and pr:
+                handoff_times[(head, pr)].add(observed)
+                # The output check belongs to the completed repair, never to
+                # its input SHA or a later mutable top-level handoff time.
+                output_ci = object_at(record, "ci_after")
+                if output_ci.get("head_sha") == head:
+                    archived_ci.append((output_ci, observed, pr))
+
+    for record in repairs:
+        if not identity(record, issue, revision) or record.get("role") != "implementation":
+            continue
+        if not all(turn_identity(record)):
+            continue
+        confirmed = timestamp(record.get("confirmed_at"))
+        for field in ("ci", "previous_ci"):
+            check = object_at(record, field)
+            if check.get("head_sha") == sha(record.get("sha")) and confirmed:
+                archived_ci.append((check, confirmed, record_pr(record)))
 
     if claim.get("role") == "implementation" and isinstance(claim.get("thread_id"), str):
         worker_ids.add(claim["thread_id"])
@@ -325,6 +355,11 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
     review = object_at(claim, "review")
     assignments = records_at(claim, "prior_review_assignments") + [object_at(claim, "reviewer")]
     summaries = records_at(claim, "review_history") + [review]
+    # A notification binding establishes the independent role and exact turn,
+    # while the archived review summary establishes the target and verdict.
+    assigned_turns = {turn_identity(record) for record in assignments if all(turn_identity(record))}
+    assignments += [record for record in records_at(claim, "notification_binding_history")
+                    if turn_identity(record) not in assigned_turns]
     review_records = []
     bound = set()
     for assignment in assignments:
@@ -342,12 +377,16 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
             merged = {**assignment, **summary, "role": "independent_review",
                       "thread_id": binding[0], "turn_id": binding[1],
                       "attempt": assignment.get("attempt", summary.get("attempt"))}
-            processing = observed_time(assignment, observed_time(summary))
+            processing = observed_time(assignment, observed_time(summary, timestamp(assignment.get("updated_at"))))
             if processing:
                 merged["processed_at"] = processing.isoformat()
             summary_pr, assignment_pr = record_pr(summary), record_pr(assignment)
             merged["pr"] = summary_pr or assignment_pr
-            if ((summary_pr and assignment_pr and summary_pr != assignment_pr)
+            if (len(review_heads(summary) | review_heads(assignment)) != 1
+                    or None in review_heads(summary) | review_heads(assignment)
+                    or (summary_pr and assignment_pr and summary_pr != assignment_pr)
+                    or any(record_pr(part) is None and any(part.get(key) is not None for key in ("pr", "pr_number"))
+                           for part in (assignment, summary))
                     or (type(summary.get("approved")) is bool and type(assignment.get("approved")) is bool
                         and summary["approved"] != assignment["approved"])
                     or (merged.get("verdict") in ("approve", "approved")
@@ -363,7 +402,7 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
         worker, turn = turn_identity(record)
         if record.get("role") != "independent_review" or not identity(record, issue, revision) or not worker or not turn:
             continue
-        head = sha(record.get("reviewed_sha") or record.get("commit") or record.get("sha"))
+        head = sha(record.get("reviewed_sha") or record.get("commit") or record.get("sha") or record.get("candidate_sha"))
         at = timestamp(record.get("reviewed_at") or record.get("at") or record.get("ended_at") or record.get("completed_at"))
         observed = observed_time(record, at)
         verdict = record.get("verdict")
@@ -373,7 +412,7 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
         if not head or not at or not observed:
             gap()
             continue
-        if worker in worker_ids or (outcome == "Approved" and (record.get("approved") is False or record.get("evidence_complete") is False)) or (
+        if len(review_heads(record)) != 1 or None in review_heads(record) or worker in worker_ids or (outcome == "Approved" and (record.get("approved") is False or record.get("evidence_complete") is False)) or (
                 outcome == "Changes requested" and record.get("approved") is True) or record.get("status") not in (None, "reviewed", "review_result"):
             outcome = "Unknown"
         pr = record_pr(record)
@@ -410,10 +449,32 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
 
     # A current run's attempts supersede older results only within the same
     # run and same candidate. A later enclosing observation is never backdated.
-    ci_records = records_at(claim, "ci_history") + [object_at(claim, "ci"), object_at(claim, "post_merge_ci")]
+    ci_records = [(record, None, None) for record in records_at(claim, "ci_history") +
+                  [object_at(claim, "ci"), object_at(claim, "post_merge_ci")]] + archived_ci
+    handoff = object_at(claim, "github_at_handoff")
+    handoff_pr = object_at(handoff, "pr")
+    for field in ("prci", "ci"):
+        check = object_at(handoff, field)
+        head = sha(check.get("head_sha"))
+        pr = number(handoff_pr.get("number"))
+        when = timestamp(check.get("updated_at"))
+        if head and pr and handoff_pr.get("head") == head and when:
+            times = handoff_times.get((head, pr), set())
+            eligible = {at for at in times if at >= when}
+            if len(eligible) == 1:
+                ci_records.append((check, next(iter(eligible)), pr))
+    for entry in records_at(claim, "ci_history"):
+        binding, result = object_at(entry, "binding"), object_at(entry, "result")
+        observation = observed_time(entry, timestamp(entry.get("confirmed_at")))
+        if (identity(entry, issue, revision) and binding.get("sha") == result.get("head_sha")
+                and binding.get("event") == result.get("event")
+                and binding.get("run_id") == result.get("id")
+                and binding.get("attempt") == result.get("run_attempt") and observation):
+            ci_records.append((result, observation, record_pr(entry)))
+    bound_checks = [check for check, at, _ in ci_records if at]
     runs = defaultdict(list)
     receipt_only_runs = set()
-    for ci in ci_records:
+    for ci, bound_observation, bound_pr in ci_records:
         original = ci
         ci = legacy_ci(ci)
         if original and not ci and (timestamp(original.get("verified_at")) is None
@@ -422,12 +483,12 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
         event = ci.get("event")
         head = sha(ci.get("head_sha"))
         when = timestamp(ci.get("updated_at") or ci.get("verified_at"))
-        observation = timestamp(ci.get("verified_at"))
+        observation = observed_time(ci, max((at for at in (timestamp(ci.get("verified_at")), bound_observation) if at), default=None))
         if not observation and when:
-            handoff = object_at(object_at(claim, "github_at_handoff"), "prci")
-            if event == "pull_request" and all(handoff.get(key) == ci.get(key) for key in
-                                               ("id", "run_attempt", "head_sha", "updated_at", "conclusion")):
-                observation = timestamp(claim.get("completed_at") or candidate.get("recorded_at"))
+            # A duplicate of an explicitly timed receipt must not acquire a
+            # different observation from the mutable claim timestamp.
+            if original in bound_checks:
+                continue
             if not observation and event == "push":
                 for entry in records_at(claim, "ci_history"):
                     binding = object_at(entry, "binding")
@@ -440,12 +501,15 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
             continue
         if event == "push" and not (matched_merge and head == merge):
             continue
-        pr = merge_pr if event == "push" else pr_number(ci.get("pr"))
+        pr = merge_pr if event == "push" else record_pr(ci)
         linked = ci.get("linked")
         if not pr and isinstance(linked, list) and len(linked) == 1:
             pr = number(linked[0])
         if not pr:
-            pr = merge_pr if matched_merge and head == merge_head else linked_pr(head, observation)
+            pr = bound_pr or (merge_pr if matched_merge and head == merge_head else linked_pr(head, observation))
+        if bound_pr and bound_pr != pr:
+            gap()
+            continue
         if not pr:
             continue
         result = ci_result(ci, head, "main" if event == "push" else claim.get("branch"), pr, event)
@@ -481,7 +545,12 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
                              or verification.get(name) is False or verifier_gates.get(name) is False for name in critical)
                  and verification.get("evidence_complete") is not False)
     verifier, verification_turn = turn_identity(verification)
-    verification_at = observed_time(verification, verification_at)
+    verifier_observed = observed_time(verification, verification_at)
+    verification_at = observed_time(checkpoint, verifier_observed)
+    observation_fields = ("recorded_at", "processed_at", "observed_at")
+    verification_times_valid = (verifier_observed and
+                                valid_observations(verification, verification_effective, observation_fields + ("completed_at",))
+                                and valid_observations(checkpoint, verification_effective, observation_fields + ("verified_at",)))
     verification_pass = (
         matched_merge and all(record.get("repository") == REPO and record.get("issue") == issue
                               and record.get("revision") == revision for record in (verification, checkpoint))
@@ -493,7 +562,7 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
         and record_pr(checkpoint) == merge_pr
         and (not any(verification.get(field) is not None for field in ("pr", "pr_number"))
              or record_pr(verification) == merge_pr)
-        and verification_effective and verification_at and effective <= verification_effective <= verification_at <= cutoff
+        and verification_times_valid and verification_effective and verification_at and effective <= verification_effective <= verification_at <= cutoff
         and checkpoint.get("status") == "verification_result" and gate_pass
         and checkpoint.get("verdict") in (None, "pass") and verification.get("verdict") in (None, "pass")
         and verification.get("status") in (None, "verified", "verification_result")
@@ -511,13 +580,16 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
         digest = image_digest(published.get("image_digest"))
         push = object_at(claim, "post_merge_ci")
         publication_fields = ("image_sha", "image_run_id", "image_run_attempt", "image_digest", "image_verified")
+        publication_at = observed_time(published, max(verification_at, timestamp(published.get("verified_at")) or verification_at))
         if (digest and published.get("image_verified") is True and published.get("image_sha") == merge
+                and publication_at <= cutoff
+                and valid_observations(published, verification_effective, observation_fields + ("verified_at",))
                 and number(published.get("image_run_id")) == number(push.get("id"))
                 and number(published.get("image_run_id")) and number(published.get("image_run_attempt"))
                 and published.get("image_run_attempt") == push.get("run_attempt")
                 and ci_result(push, merge, "main", merge_pr, "push") == "Passed"
                 and all(checkpoint.get(field) == published.get(field) for field in publication_fields)):
-            add("Publication", "Image verified", merge_head, merge_pr, verification_effective, verification_at,
+            add("Publication", "Image verified", merge_head, merge_pr, verification_effective, publication_at,
                 "Verified immutable image receipt", merge=merge, digest=digest,
                 run=published["image_run_id"], attempt=published["image_run_attempt"])
 
