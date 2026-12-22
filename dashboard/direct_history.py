@@ -651,6 +651,10 @@ def claim_events(claim, issue, cutoff, artifacts, historical, session_keys, nati
             at, at, "Independent rollback baseline" if confirmed else "Rollback baseline", merge=merge,
             restored=restored if confirmed else None, digest=digest if confirmed else None,
             restored_commit_verified=bool(confirmed and independent.get("deployed_sha") == restored))
+        # The dated baseline explicitly holds forward deployment regardless of
+        # whether the restoration's image identity can be corroborated.
+        add("Production hold", "Held", merge_head, merge_pr, at, at,
+            "Rollback baseline forward release restriction", merge=merge)
     return list(seen.values())
 
 

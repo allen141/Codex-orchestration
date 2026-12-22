@@ -110,7 +110,9 @@ class DirectHistoryTests(unittest.TestCase):
         self.claim["rollback_baseline"] = {"issue": 5, "revision": 2, "pr": 8, "protected_main": MERGE,
                                            "production_commit": RESTORED, "status": "independently_verified_rollback",
                                            "release_held": True, "forward_deployment_authorized": False, "at": CUTOFF}
-        self.assertEqual(self.snapshot()["rows"][0]["status"], "Rollback recorded · unverified")
+        unverified = self.snapshot()["rows"][0]
+        self.assertEqual(unverified["status"], "Rollback recorded · unverified")
+        self.assertEqual(unverified["stages"]["Production hold"], "Held")
         self.assertEqual(self.snapshot(LATER)["rows"][0]["status"], "Verified merge")
         image = "ghcr.io/allen141/codex-dashboard@sha256:" + "d" * 64
         self.claim["rollback_baseline"]["production_image"] = image
@@ -124,7 +126,7 @@ class DirectHistoryTests(unittest.TestCase):
             self.claim["rollback_baseline"][key] = "/artifacts/" + str(path.relative_to(self.root))
         row = self.snapshot()["rows"][0]
         self.assertEqual(row["status"], "Rolled back")
-        restored = row["events"][-1]
+        restored = next(event for event in row["events"] if event["outcome"] == "Rolled back")
         self.assertFalse(restored["restored_commit_verified"])
         path = self.root / "controlled-delivery-fixture/independent_gates/gates.json"
         receipt = json.loads(path.read_text())
